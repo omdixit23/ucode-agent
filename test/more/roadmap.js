@@ -123,17 +123,16 @@ export default async function ({ test, section, ok, eq, tmp }) {
     delete process.env.UCODE_RPM;
     const url = process.env.UCODE_BASE_URL;
     delete process.env.UCODE_BASE_URL;
-    eq(rpmFor('gemini-3.5-flash-lite'), 14);
-    eq(rpmFor('gemini-3.5-flash'), 9);
+    eq(rpmFor(), 19);
     process.env.UCODE_BASE_URL = 'http://localhost:11434/v1';
-    eq(rpmFor('llama3'), 0, 'a local server is not paced');
+    eq(rpmFor(), 0, 'a local server is not paced');
     if (url === undefined) delete process.env.UCODE_BASE_URL; else process.env.UCODE_BASE_URL = url;
     process.env.UCODE_RPM = was;
   });
 
   section('roadmap: MCP');
 
-  await test('schemas are cut to what Gemini accepts', () => {
+  await test('schemas are cut to what every server accepts', () => {
     const clean = cleanSchema({
       $schema: 'x', type: 'object', additionalProperties: false, required: ['q', 'gone'],
       properties: { q: { type: ['string', 'null'], format: 'uri' }, n: { type: 'integer', default: 3 } },

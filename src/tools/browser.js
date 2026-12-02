@@ -6,9 +6,8 @@
  * the running app in a real browser at a phone width and a desktop width, and
  * reports what a person would run into: errors in the console, requests that
  * failed, a layout that spills off the side of a phone, broken images,
- * controls with no name. It saves a screenshot of each, and has the one model
- * in the set that can see — Nemotron Nano Omni — review them as a designer
- * would. The model building the app then has something concrete to fix.
+ * controls with no name. It saves a screenshot of each, and has the AI review
+ * them as a designer would, so there is something concrete to fix.
  *
  * It drives the browser already on the machine (Edge or Chrome) through
  * playwright-core, so there is no separate 150 MB browser download.
@@ -21,7 +20,6 @@ import { ToolFailure } from '../core/failure.js';
 import { ask } from '../core/provider.js';
 import { getRoot, result } from './shared.js';
 
-const VISION_MODEL = 'gemini-3.5-flash-lite';
 const WIDTHS = [
   { name: 'phone', width: 375, height: 812 },
   { name: 'desktop', width: 1440, height: 900 },
@@ -149,13 +147,11 @@ async function review(shots) {
     },
   ];
   const reply = await ask(request, [], {
-    model: VISION_MODEL,
     temperature: 0.2,
     // A reasoning model spends its budget thinking before it writes; 900
     // tokens came back as an empty review. Keep the thinking short, and leave
     // room for the answer.
     maxOutputTokens: 4000,
-    // Gemini's own field; the OpenRouter-style `reasoning` object was ignored.
     effort: 'low',
     // The free vision model is often busy. One try, and a hard cap: a review
     // that cannot run is skipped, never waited on.

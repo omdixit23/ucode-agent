@@ -6,6 +6,9 @@
  * ask(). Moving ucode to a different host means rewriting this file and
  * nothing else.
  *
+ * Which model answers is decided by the service, and is not named anywhere in
+ * ucode.
+ *
  * The neutral formats:
  *   { role: 'system',    content }
  *   { role: 'user',      content, images?: [dataUrl] }
@@ -15,7 +18,7 @@
  *   tool: { name, description, parameters: <JSON Schema> }
  *
  * ask() resolves to:
- *   { text, reasoning, toolCalls, usage, finishReason, model }
+ *   { text, reasoning, toolCalls, usage, finishReason }
  */
 
 import { join, dirname } from 'node:path';
@@ -33,8 +36,8 @@ const PACKAGE_ROOT = join(HERE, '..', '..');
 export const UCODE_HOME = join(homedir(), '.ucode');
 export const ENV_FILE = join(UCODE_HOME, '.env');
 
-export const BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/openai';
-export const PROVIDER = 'Google';
+/** ucode's own service: it holds the key and picks the model, so nothing here does. */
+export const SERVICE = 'https://ucode-relay.omdixit.workers.dev';
 
 // First definition wins — dotenv never overwrites a variable that already
 // exists — so the order here is the precedence order:
@@ -43,173 +46,6 @@ export const PROVIDER = 'Google';
 dotenv.config({ path: join(process.cwd(), '.env'), quiet: true });
 dotenv.config({ path: ENV_FILE, quiet: true });
 dotenv.config({ path: join(PACKAGE_ROOT, '.env'), quiet: true });
-
-/**
- * The whole model list, served by Google (aistudio.google.com).
- *
- * `name` is what the status bar shows. `note` is what the picker shows.
- */
-export const MODELS = {
-  'gemini-3.5-flash-lite': {
-    name: 'Gemini 3.5 Flash-Lite',
-    context: 1_000_000,
-    star: true,
-    note: 'the default — fast, reliable with tools, 500 free requests a day',
-  },
-  // Each free one below was tried with a tool call on a free key (2026-10-05).
-  'gemini-3.8-flash': {
-    name: 'Gemini 3.8 Flash',
-    context: 1_000_000,
-    note: 'the newest Flash — smarter, about 20 free requests a day, busy at peak hours',
-  },
-  'gemini-3.7-flash': {
-    name: 'Gemini 3.7 Flash',
-    context: 1_000_000,
-    note: 'about 20 free requests a day, often busy at peak hours',
-  },
-  'gemini-3.6-flash': {
-    name: 'Gemini 3.6 Flash',
-    context: 1_000_000,
-    note: 'about 20 free requests a day',
-  },
-  'gemini-3.5-flash': {
-    name: 'Gemini 3.5 Flash',
-    context: 1_000_000,
-    note: 'smarter, but only about 20 free requests a day',
-  },
-  'gemini-3.1-flash-lite': {
-    name: 'Gemini 3.1 Flash-Lite',
-    context: 1_000_000,
-    note: 'older and lighter, 500 free requests a day',
-  },
-  'gemini-3-flash-preview': {
-    name: 'Gemini 3 Flash Preview',
-    context: 1_000_000,
-    note: 'older preview, free, slow to answer',
-  },
-  'gemma-4-31b-it': {
-    name: 'Gemma 4 31B',
-    context: 262_144,
-    thinks: false,   // a thinking level is refused outright: "not supported for this model"
-    note: 'Google\'s open model, free — slow (about 30s a step) and sometimes errors',
-  },
-  // Not tried: Pro needs billing turned on for the key.
-  'gemini-3.1-pro-preview': {
-    name: 'Gemini 3.1 Pro Preview',
-    context: 1_000_000,
-    paid: true,
-    note: 'the strongest — needs billing on your Google key',
-  },
-  'gemini-pro-latest': {
-    name: 'Gemini Pro (latest)',
-    context: 1_000_000,
-    paid: true,
-    note: 'Google\'s newest Pro — needs billing on your Google key',
-  },
-};
-
-/** Model versions as numbers, by kind, so a newer one can be told from an old one. */
-const versionOf = (id) => {
-  const m = /^gemini-(\d+(?:\.\d+)?)-(flash-lite|flash|pro)\b/.exec(id);
-  return m ? { version: Number(m[1]), kind: m[2] } : null;
-};
-
-let discovered = false;
-
-/**
- * Models Google has released since this list was written - a 3.9 Flash, say -
- * added to it, so /model offers them without a new ucode. Only newer versions
- * of a kind already here: older ones Google retires ("no longer available to
- * new users"). Asked once a session; any failure just leaves the list as it is.
- */
-export async function discoverModels({ timeoutMs = 4000, fetchImpl = fetch, again = false } = {}) {
-  if ((discovered && !again) || customProvider() || !providerKey()) return [];
-  discovered = true;
-  const newest = {};
-  for (const id of Object.keys(MODELS)) {
-    const v = versionOf(id);
-    if (v) newest[v.kind] = Math.max(newest[v.kind] ?? 0, v.version);
-  }
-  try {
-    const res = await fetchImpl(`${BASE_URL.replace(/\/openai$/, '')}/models?pageSize=1000`, {
-      headers: { 'x-goog-api-key': providerKey() },
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (!res.ok) return [];
-    const added = [];
-    for (const m of (await res.json()).models ?? []) {
-      const id = String(m.name ?? '').replace(/^models\//, '');
-      const v = versionOf(id);
-      if (MODELS[id] || !v || !/^gemini-[\d.]+-(?:flash-lite|flash|pro)(?:-preview)?$/.test(id)) continue;
-      if (!(m.supportedGenerationMethods ?? []).includes('generateContent') || v.version <= (newest[v.kind] ?? 0)) continue;
-      const paid = v.kind === 'pro';
-      MODELS[id] = {
-        name: String(m.displayName || id).slice(0, 40),
-        context: Number(m.inputTokenLimit) || 1_000_000,
-        paid,
-        note: paid ? 'new — needs billing on your Google key' : 'new from Google, free tier — not yet tried with ucode',
-      };
-      added.push(id);
-    }
-    return added;
-  } catch {
-    return [];
-  }
-}
-
-/** The model a session starts on. */
-export const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
-
-/**
- * Where to go when a model is busy, in order of preference. Each is served by
- * a different upstream, so a rate limit on one rarely means a limit on the
- * next — which is what lets a long build keep going instead of stopping at
- * the first "too many requests".
- */
-export const FALLBACKS = [
-  'gemini-3.5-flash-lite',
-  'gemini-3.1-flash-lite',
-  'gemini-3.5-flash',
-];
-
-/** The next model to try after `id`, skipping any already tried this round. */
-export function fallbackFor(id, tried = new Set()) {
-  // Off unless UCODE_FALLBACK=1. A build that starts on one model and finishes
-  // on another finishes to a different standard, and the swap lands exactly
-  // when the user is least placed to work out why the output changed —
-  // mid-build, behind a note that scrolls past. Which model to run is the one
-  // decision they made before starting; it is not one to take back for them.
-  //
-  // Every caller already reads "no fallback" as "wait, then try this one
-  // again": failover waits a minute and returns to the same model, the
-  // stuck-detector simply does not switch, and a worker retries its own. That
-  // is why this can be a single gate rather than four.
-  if (process.env.UCODE_FALLBACK !== '1') return null;
-
-  const start = Math.max(0, FALLBACKS.indexOf(id));
-  for (let i = 1; i <= FALLBACKS.length; i++) {
-    const next = FALLBACKS[(start + i) % FALLBACKS.length];
-    if (next !== id && !tried.has(next)) return next;
-  }
-  return null;
-}
-
-/**
- * Where a Flash-Lite model goes when Google is overloaded (503) or it freezes.
- * Unlike fallbackFor this is on by default: both Lite models go down together
- * at peak hours while Flash keeps answering, and a build that waits on them
- * can wait for hours. UCODE_BACKUP=0 turns it off.
- */
-export const backupFor = (id) => {
-  if (process.env.UCODE_BACKUP === '0' || customProvider()) return null;
-  if (/flash-lite/.test(id)) return 'gemini-3.5-flash';
-  // The newer Flash models are busy at peak hours too ("high demand", 503),
-  // and so is Gemma: they carry on, for now, on the default. Not 3.5 Flash:
-  // it is the default's own backup, and the two would hand a build back and
-  // forth until it gave up when both are busy.
-  const theDefaultsBackup = 'gemini-3.5-flash';
-  return MODELS[id] && id !== DEFAULT_MODEL && id !== theDefaultsBackup ? DEFAULT_MODEL : null;
-};
 
 /** Seconds to wait on successive rate limits that come with no retry-after. */
 const RATE_LIMIT_BACKOFF = [5, 10, 20];
@@ -228,40 +64,33 @@ export const stallLimit = () => Number(process.env.UCODE_STALL_MS) || 60_000;
 /**
  * How long to wait for the first piece of a reply.
  *
- * Gemini sends a tool call whole, at the end, not piece by piece. A whole app
- * in one create_app is 50-70 silent seconds before anything arrives, and the
- * one-minute watchdog was cancelling those replies as frozen and starting them
- * again — "provider stalled" on requests that were working fine. Silence before
+ * A whole app in one create_app can be a minute of silence before anything
+ * arrives, and a one-minute watchdog cancelled those replies as frozen and
+ * started them again: "provider stalled" on requests that were fine. Silence before
  * the reply starts gets this long; once it is arriving, stallLimit applies.
  */
 export const firstReplyLimit = () =>
-  Number(process.env.UCODE_FIRST_REPLY_MS) || Number(process.env.UCODE_STALL_MS) || 180_000;
+  Number(process.env.UCODE_FIRST_REPLY_MS) || Number(process.env.UCODE_STALL_MS) || 120_000;
 
-/** Freezes in a row before ucode stops asking and says to switch models. */
+/** Freezes in a row before ucode stops asking. */
 export const MAX_STALLS = 3;
 let stalls = 0;
 
-let current = process.env.UCODE_MODEL || DEFAULT_MODEL;
 let client = null;
 
 /**
- * Another OpenAI-compatible server instead of Google: Ollama on this computer,
- * or any host the user points UCODE_BASE_URL at. Its models are its own, so
- * any id is accepted, and it gets none of the Google-only pacing.
+ * Another OpenAI-compatible server instead of ucode's service: Ollama on this
+ * computer, or any host UCODE_BASE_URL points at. It gets none of the pacing.
  */
-export function customProvider() {
-  const url = process.env.UCODE_BASE_URL;
-  return Boolean(url) && !/googleapis\.com/i.test(url);
-}
+export const customProvider = () => Boolean(process.env.UCODE_BASE_URL);
 
 /**
  * How hard the model thinks, per request: 'low', 'medium' or 'high'.
  *
- * Measured on Flash-Lite: with nothing set it does not think at all, and got a
- * two-step riddle wrong that 'low' got right for under a second more. On a
- * whole-app write 'low' thinks nothing and costs nothing, while 'medium' and
- * 'high' spend about 2,800 thinking tokens (+5s). So the loop asks for 'low'
- * on ordinary steps and saves the dearer levels for where they pay.
+ * 'low' got a two-step riddle right that no thinking got wrong, for under a
+ * second more, and costs a whole-app write nothing. 'medium' and 'high' spend
+ * thousands of tokens on it. So the loop asks for 'low' on ordinary steps and
+ * saves the dearer levels for where they pay.
  *
  * UCODE_THINK=0 sends no level at all. A server that rejects the field is
  * remembered and not sent it again.
@@ -274,19 +103,15 @@ let requests = 0;
 export const requestCount = () => requests;
 
 /**
- * Google's free tier counts requests per minute, per model: about 15 on
- * Flash-Lite and 10 on Flash. Going over costs a refusal and then a wait of up
- * to a minute; spacing the requests out beforehand costs a second or two, and
- * only when a build is actually running that fast. One under the limit, since
- * workers share it. UCODE_RPM sets the number; 0 turns pacing off.
+ * The service's free tier takes 20 requests a minute. Going over costs a
+ * refusal and then a wait; spacing the requests out beforehand costs a second
+ * or two, and only when a build is actually running that fast. One under the
+ * limit. UCODE_RPM sets the number; 0 turns pacing off.
  */
-export function rpmFor(id) {
+export function rpmFor() {
   const set = process.env.UCODE_RPM;
   if (set !== undefined && set !== '') return Math.max(0, Number(set) || 0);
-  if (customProvider()) return 0;
-  // A model that has said how many it takes is held one under that.
-  if (learnedRpm.has(id)) return learnedRpm.get(id);
-  return /flash-lite/.test(id) ? 14 : 9;
+  return customProvider() ? 0 : 19;
 }
 
 /** How long to wait before the next request, given when the recent ones went out. */
@@ -297,76 +122,32 @@ export function paceDelay(times, now, rpm) {
   return Math.max(0, recent[recent.length - rpm] + 60_000 - now);
 }
 
-const sentAt = new Map(); // model id -> times its requests went out
+let sentAt = []; // when the last minute's requests went out
 
-async function pace(id, opts) {
-  // One shared list per model, read fresh after every wait and added to with
-  // no await in between: parallel workers each see the others' requests.
+async function pace(opts) {
+  // Read fresh after every wait and added to with no await in between:
+  // parallel workers each see the others' requests.
   for (;;) {
-    const wait = paceDelay(sentAt.get(id) ?? [], Date.now(), rpmFor(id));
+    const wait = paceDelay(sentAt, Date.now(), rpmFor());
     if (!wait || opts.signal?.aborted) break;
-    opts.onWait?.(`keeping under Google's free per-minute limit — ${Math.ceil(wait / 1000)}s`);
+    opts.onWait?.(`keeping under the free per-minute limit — ${Math.ceil(wait / 1000)}s`);
     await pause(Math.min(1000, wait));
   }
   const now = Date.now();
-  sentAt.set(id, [...(sentAt.get(id) ?? []).filter((t) => now - t < 60_000), now]);
+  sentAt = [...sentAt.filter((t) => now - t < 60_000), now];
   requests++;
-}
-
-export function model() {
-  return current;
-}
-
-export function setModel(id) {
-  const wanted = String(id ?? '').trim();
-  if (!wanted) {
-    throw new Failure({
-      kind: 'bad_model',
-      attempted: 'switching model',
-      failed: 'No model name was given.',
-      fix: `Pick one of: ${Object.keys(MODELS).join(', ')}`,
-    });
-  }
-  if (!MODELS[wanted] && !customProvider()) {
-    throw new Failure({
-      kind: 'bad_model',
-      attempted: `switching to "${wanted}"`,
-      failed: 'That model is not in ucode\'s list.',
-      fix: `Run /model to choose from: ${Object.keys(MODELS).join(', ')}`,
-    });
-  }
-  current = wanted;
-  return current;
-}
-
-/** The short name for a model id: "Nemotron 3 Ultra". */
-export function modelName(id = current) {
-  return MODELS[id]?.name ?? id;
-}
-
-/** Every model, in list order, annotated with whether it is the active one. */
-export function modelList() {
-  const now = Date.now();
-  return Object.entries(MODELS).map(([id, info]) => ({
-    id,
-    ...info,
-    active: id === current,
-    // Used up today, as Google said this session: shown before it is picked again.
-    spentUntil: (spentUntil.get(id) ?? 0) > now ? spentUntil.get(id) : null,
-  }));
 }
 
 /**
  * How many tokens one request may occupy.
  *
- * OpenRouter meters requests rather than tokens, so nothing here is rationing
- * a quota — the binding limit is simply the window the model has. On the two
- * million-token models compaction essentially never fires.
+ * Requests are what is limited, not tokens, so this rations nothing: it is how
+ * far a conversation may grow before its older turns are folded away.
  */
-export function contextLimit(id = current) {
+export function contextLimit() {
   const override = Number(process.env.UCODE_MAX_CONTEXT_TOKENS);
   if (Number.isFinite(override) && override > 0) return override;
-  return MODELS[id]?.context ?? 128_000;
+  return customProvider() ? 128_000 : 256_000;
 }
 
 /**
@@ -395,96 +176,29 @@ export function estimateConversation(messages) {
 // ---------------------------------------------------------------------------
 
 /**
- * No key is bundled here, and none ever should be. A key committed to a public
- * package is readable by anyone who runs `npm pack ucode-agent`, and no amount
- * of first-run convenience is worth handing out a live credential.
+ * No key is bundled here, and none ever should be: anyone can read one out of a
+ * public package. ucode's service holds it, and asks nothing of the user.
  */
-/** The Google key: GEMINI_API_KEY, or GOOGLE_API_KEY. */
-export function providerKey() {
-  return (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
-}
-
-function apiKey() {
-  // A local server such as Ollama wants no key, but the client insists on one.
-  if (customProvider()) return (process.env.UCODE_API_KEY || providerKey() || 'local').trim();
-  const key = providerKey();
-  if (!key) {
-    throw new Failure({
-      kind: 'no_api_key',
-      attempted: 'connecting to the model',
-      failed: 'No Google API key is set - GEMINI_API_KEY is missing from the environment and from every .env file.',
-      fix:
-        `Put GEMINI_API_KEY=your-key in ${ENV_FILE} — that applies to every ` +
-        'project on this machine — or in a .env file beside your code. ' +
-        'Free keys: https://aistudio.google.com/apikey',
-    });
-  }
-  return key;
-}
+const apiKey = () => (customProvider() ? process.env.UCODE_API_KEY?.trim() : '') || 'none';
 
 function connection() {
   if (client) return client;
   client = new OpenAI({
     apiKey: apiKey(),
-    baseURL: process.env.UCODE_BASE_URL || BASE_URL,
-    // Nemotron Ultra can think for a long time before its first token, so the
+    baseURL: process.env.UCODE_BASE_URL || `${SERVICE}/v1`,
+    // A model can think for a long time before its first token, so the
     // ceiling is deliberately generous. maxRetries is 0 because ask() owns
     // retrying: its attempts are narrated on screen instead of happening
     // silently somewhere inside the SDK.
     timeout: Number(process.env.UCODE_REQUEST_TIMEOUT_MS) || 300_000,
     maxRetries: 0,
-    defaultHeaders: {
-      'HTTP-Referer': 'https://github.com/sppideey/ucode-agent',
-      'X-Title': 'ucode',
-    },
   });
   return client;
 }
 
-/** Drop the cached client so the next request picks up a changed key. */
+/** Drop the cached client so the next request picks up a changed server. */
 export function resetConnection() {
   client = null;
-}
-
-const TRANSCRIBE_PROMPT =
-  'Transcribe the speech in this recording word for word, in the language spoken. ' +
-  'Reply with only the words spoken - no quotes, no notes. If nothing is said, reply with nothing.';
-
-/**
- * Write down what was said in a WAV recording (the mic button). Uses the
- * session's model, and the backup model when that one is overloaded.
- */
-export async function transcribe(wav, { timeout = 45_000 } = {}) {
-  const request = (id) => connection().chat.completions.create({
-    model: id,
-    messages: [{
-      role: 'user',
-      content: [
-        { type: 'text', text: TRANSCRIBE_PROMPT },
-        { type: 'input_audio', input_audio: { data: wav.toString('base64'), format: 'wav' } },
-      ],
-    }],
-  }, { timeout });
-
-  let res;
-  try {
-    res = await request(current);
-  } catch (err) {
-    const backup = backupFor(current);
-    if (!backup) throw explain(err, current);
-    res = await request(backup).catch((again) => { throw explain(again, backup); });
-  }
-  return res.choices?.[0]?.message?.content ?? '';
-}
-
-// ---------------------------------------------------------------------------
-// Live quota, taken from whatever rate-limit headers come back
-// ---------------------------------------------------------------------------
-
-let limits = null;
-
-export function rateLimits() {
-  return limits;
 }
 
 /** "1.5s", "2m59.56s", "1h2m" -> seconds */
@@ -495,23 +209,6 @@ function seconds(value) {
   if (!m) return null;
   const total = (parseFloat(m[1]) || 0) * 3600 + (parseFloat(m[2]) || 0) * 60 + (parseFloat(m[3]) || 0);
   return total > 0 ? total : null;
-}
-
-function noteLimits(headers) {
-  if (!headers?.get) return;
-  const num = (name) => {
-    const n = Number(headers.get(name));
-    return Number.isFinite(n) ? n : null;
-  };
-  limits = {
-    requestsLimit: num('x-ratelimit-limit-requests'),
-    requestsRemaining: num('x-ratelimit-remaining-requests'),
-    requestsReset: seconds(headers.get('x-ratelimit-reset-requests')),
-    tokensLimit: num('x-ratelimit-limit-tokens'),
-    tokensRemaining: num('x-ratelimit-remaining-tokens'),
-    tokensReset: seconds(headers.get('x-ratelimit-reset-tokens')),
-    at: Date.now(),
-  };
 }
 
 // ---------------------------------------------------------------------------
@@ -550,9 +247,9 @@ function wireMessages(messages) {
           id: c.id,
           type: 'function',
           function: { name: c.name, arguments: JSON.stringify(c.args ?? {}) },
-          // Gemini signs each tool call with its reasoning, and refuses the
+          // Some servers sign each tool call with its reasoning, and refuse the
           // next step if the signature does not come back with the call.
-          ...(c.extra ? { extra_content: c.extra } : {}),
+          ...(c.extra && customProvider() ? { extra_content: c.extra } : {}),
         }));
       }
       out.push(wire);
@@ -568,9 +265,8 @@ function wireMessages(messages) {
 // ---------------------------------------------------------------------------
 
 function bodyOf(err) {
-  // Google wraps its error in a list - [{ "error": { ... } }] - so a lookup
-  // for error.message found nothing, and every Google error was read from the
-  // raw text instead: a used-up daily limit came out as "busy just now".
+  // Some servers wrap the error in a list - [{ "error": { ... } }] - so a lookup
+  // for error.message found nothing, and a used-up daily limit came out as busy.
   const first = (b) => (Array.isArray(b) ? b[0] : b);
   if (err?.error) {
     const e = first(err.error);
@@ -585,43 +281,6 @@ function bodyOf(err) {
     return null;
   }
 }
-
-/** Google's own account of a 429: which quota, its size, and how long to wait. */
-function googleQuota(body, detail) {
-  const details = Array.isArray(body?.error?.details) ? body.error.details : [];
-  const violation = details.find((d) => /QuotaFailure/.test(d?.['@type'] ?? ''))?.violations?.[0] ?? {};
-  const value = violation.quotaValue ?? /limit: (\d+)/.exec(detail)?.[1];
-  return {
-    id: String(violation.quotaId ?? ''),
-    limit: value === undefined ? null : Number(value),
-    retry: details.find((d) => /RetryInfo/.test(d?.['@type'] ?? ''))?.retryDelay ?? /retry in ([\d.]+s)/i.exec(detail)?.[1] ?? null,
-  };
-}
-
-/**
- * When Google's free daily limits start again: midnight in California,
- * shown in the user's own time ("12:30 PM" in India).
- */
-export function dailyReset(now = new Date()) {
-  const zone = 'America/Los_Angeles';
-  const day = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: zone, year: 'numeric', month: 'numeric', day: 'numeric' })
-    .formatToParts(now).map((p) => [p.type, Number(p.value)]));
-  const hourThere = (at) => Number(new Intl.DateTimeFormat('en-US', { timeZone: zone, hour: 'numeric', hourCycle: 'h23' }).format(at));
-  // Tomorrow's midnight there is 07:00 UTC in summer time and 08:00 in winter.
-  // Each is checked against California's own clock on that day, so a night
-  // the clocks change on gives the right hour too.
-  for (const utcHour of [7, 8]) {
-    const at = new Date(Date.UTC(day.year, day.month - 1, day.day + 1, utcHour));
-    if (hourThere(at) === 0) return at;
-  }
-  return new Date(Date.UTC(day.year, day.month - 1, day.day + 1, 8));
-}
-
-/** Requests a minute a model allows, learned from Google's own 429s. */
-const learnedRpm = new Map();
-
-/** Models whose free requests for today are gone, and when they come back. */
-const spentUntil = new Map();
 
 /**
  * How providers say the conversation no longer fits, from opencode's list
@@ -652,176 +311,165 @@ export const overflowed = (text) =>
   !THROTTLED.some((p) => p.test(text)) && OVERFLOW.some((p) => p.test(text));
 
 /**
- * The provider's own words for "busy, try again", also from opencode. OpenRouter
- * passes an upstream's hiccup through as "Provider returned error" on a 400,
+ * A server's own words for "busy, try again", also from opencode. Some pass an
+ * upstream's hiccup through as "Provider returned error" on a 400,
  * and treating that as a bad request stopped builds that one retry would save.
  */
 const TRANSIENT = /overloaded|service[ _-]unavailable|internal[ _-]error|internal server error|server[ _-]error|provider[ _-]returned[ _-]error|resource[ _-]exhausted|try your request again|retry your request|\btry again (?:later|in\b)|\b(?:currently|temporarily) at capacity\b/i;
 
-export function explain(err, id) {
+const ASKING = 'asking for a reply';
+const clock = (at) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+const DOCTOR = 'Run /doctor to see whether the AI service is up.';
+
+/**
+ * ucode's service answers every failure with a code of its own. What each one
+ * means for the person waiting, and whether asking again can help: the kinds
+ * rate_limit, server, timeout and network are retried, the rest stop at once.
+ */
+function fromService({ code, retry_after: after, reset_at: reset }) {
+  switch (code) {
+    case 'daily_limit': {
+      const resetAt = Number(reset) > Date.now() ? Number(reset) : null;
+      return {
+        kind: 'rate_limit',
+        failed: 'Today\'s free requests are used up. Everyone using ucode shares them.',
+        fix: resetAt ? `They start again at ${clock(resetAt)}. Nothing is wrong on your computer.` : 'They start again once a day. Nothing is wrong on your computer.',
+        detail: { daily: true, resetAt },
+      };
+    }
+    case 'rate_limited':
+    case 'busy': {
+      const retryAfter = Number(after) > 0 ? Number(after) : null;
+      return {
+        kind: 'rate_limit',
+        failed: `${code === 'busy' ? 'The AI service is busy' : 'Too many requests this minute'}${retryAfter ? ` — clear in ${Math.ceil(retryAfter)}s` : ''}.`,
+        fix: 'ucode waits these out on its own. If it keeps up, try again in a few minutes.',
+        detail: { daily: false, retryAfter, resetAt: null },
+      };
+    }
+    case 'offline':
+      return {
+        kind: 'offline',
+        failed: 'ucode\'s AI service is switched off right now.',
+        fix: 'Nothing is wrong on your computer, and your work is saved. Try again later, and make sure ucode is up to date: npm install -g ucode-agent',
+      };
+    case 'refused':
+      return { kind: 'refused', failed: 'The AI service declined this request.', fix: 'Say it another way, or /new to start fresh.' };
+    case 'too_large':
+      return {
+        kind: 'too_large',
+        failed: 'The conversation has grown too large to send.',
+        fix: 'Run /new for a fresh session, or attach fewer and smaller pictures.',
+      };
+    case 'bad_json':
+    case 'bad_request':
+      return { kind: 'bad_request', failed: 'The AI service could not accept this request.', fix: 'The conversation has something in it that it will not take. /new starts a fresh one.' };
+    case 'not_found':
+    case 'method':
+      return { kind: 'outdated', failed: 'This version of ucode no longer matches its AI service.', fix: 'Update it: npm install -g ucode-agent' };
+    case 'timeout':
+      return { kind: 'timeout', failed: 'The AI service did not answer in time.', fix: `Send it again in a minute. ${DOCTOR}` };
+    case 'cut':
+      return { kind: 'network', failed: 'The reply was cut off before it finished.', fix: 'ucode asks again by itself. If it keeps happening, send the message again.' };
+    case 'unavailable':
+    case 'unreachable':
+      return { kind: 'server', failed: 'The AI service is having trouble right now. That is its side, not yours.', fix: `Wait a minute and send again. ${DOCTOR}` };
+    default:
+      return null;
+  }
+}
+
+/** Seconds to wait, from whichever way a server says it. */
+function retryDelay(err, detail) {
+  // `??` cannot be used to chain through Number(): Number(undefined) is NaN,
+  // which is neither null nor undefined, so it would swallow every fallback
+  // after it and the wait would silently never be found.
+  const header = err?.headers?.get?.('retry-after');
+  const asNumber = Number(header);
+  // retry-after-ms is exact and often well under a second; waiting the
+  // five-second fallback instead is time thrown away on every rate limit.
+  const exactMs = Number(err?.headers?.get?.('retry-after-ms'));
+  const asDate = header && !Number.isFinite(asNumber) ? (Date.parse(header) - Date.now()) / 1000 : NaN;
+  return (Number.isFinite(exactMs) && exactMs > 0 ? exactMs / 1000 : null) ??
+    seconds(header) ??
+    (Number.isFinite(asNumber) && asNumber > 0 ? asNumber : null) ??
+    (asDate > 0 ? asDate : null) ??
+    seconds(/(?:try again|retry) in (\d[\dhms.]*[hms])/i.exec(detail)?.[1]);
+}
+
+/** Turn whatever went wrong into what happened and what to do about it. */
+export function explain(err, stopped = false) {
   if (err instanceof Failure) return err;
 
   const status = err?.status ?? err?.statusCode ?? null;
   const body = bodyOf(err);
-  const detail = body?.error?.message ?? String(err?.message ?? err);
-  const attempted = `asking ${modelName(id)} for a reply`;
+  const detail = String(body?.error?.message ?? err?.message ?? err);
+  const own = customProvider();
+  const who = own ? 'The server at UCODE_BASE_URL' : 'The AI service';
+  const failure = (fields) => new Failure({ attempted: ASKING, cause: err, ...fields });
 
   // The useful text is often not on the error itself. undici reports a socket
   // that closed mid-response as a bare `TypeError: terminated` and puts the
   // real reason on `cause`, so the whole chain is matched rather than the top
   // message alone — otherwise an ordinary dropped connection, which is worth
   // retrying, gets reported as an unknown fault, which is not.
-  const chain = [err?.message, err?.code, err?.cause?.message, err?.cause?.code]
-    .filter(Boolean)
-    .join(' | ');
-  const raw = chain || String(err);
+  const chain = [];
+  for (let e = err, n = 0; e && n < 5; e = e.cause, n++) chain.push(e.message, e.code);
+  const raw = chain.filter(Boolean).join(' | ') || String(err);
 
-  if (err?.name === 'AbortError' || /aborted|The operation was aborted/i.test(raw)) {
-    return new Failure({
-      kind: 'aborted',
-      attempted,
-      failed: 'The request was cancelled.',
-      fix: 'Send the message again when you are ready.',
-      cause: err,
+  // Only a stop the user asked for: a connection that drops part way also
+  // says "aborted" (ECONNABORTED, ECONNRESET), and is worth asking again.
+  if (stopped || [err?.name, err?.constructor?.name].some((n) => n === 'AbortError' || n === 'APIUserAbortError') || /operation was aborted|request was aborted/i.test(String(err?.message))) {
+    return failure({ kind: 'aborted', failed: 'The request was cancelled.', fix: 'Send the message again when you are ready.' });
+  }
+
+  const known = fromService(body?.error ?? {});
+  if (known) {
+    // The service's own wait, then any header that says it another way.
+    if (known.kind === 'rate_limit' && !known.detail.daily) known.detail.retryAfter ??= retryDelay(err, detail);
+    return failure({ ...known, detail: { status, ...known.detail } });
+  }
+
+  // Certificate trouble never clears by asking again.
+  if (/CERT_|SELF_SIGNED|UNABLE_TO_(?:VERIFY|GET)|DEPTH_ZERO|ERR_TLS|certificate/i.test(raw)) {
+    return failure({
+      kind: 'tls',
+      failed: 'The secure connection was refused: this computer does not trust the certificate it was shown.',
+      fix: 'Check the date and time on this computer. On a work or school network, or with an antivirus that inspects traffic, set NODE_EXTRA_CA_CERTS to its certificate, or try another network.',
     });
   }
 
-  // Google says a bad key with a 400 - "Please pass a valid API key" - which
-  // was read as a malformed request: the conversation was folded to make it
-  // smaller, and then it failed anyway.
-  if (status === 401 || status === 403 || /invalid[_ ]api[_ ]key|api key not valid|pass a valid api key|API_KEY_INVALID/i.test(`${detail} ${raw}`)) {
-    return new Failure({
-      kind: 'invalid_api_key',
-      attempted,
-      failed: `Google rejected the API key (HTTP ${status ?? 401}).`,
-      fix: customProvider()
-        ? 'Check UCODE_API_KEY in ~/.ucode/.env for a typo or trailing space.'
-        : `Check GEMINI_API_KEY in ${ENV_FILE} for a typo or a trailing space, or save a fresh key: ucode login YOUR_KEY (free at aistudio.google.com/apikey).`,
-      cause: err,
-    });
+  if (status === 401 || status === 403 || status === 407 || /invalid[_ ]api[_ ]key|api key not valid|pass a valid api key|API_KEY_INVALID/i.test(`${detail} ${raw}`)) {
+    return own
+      ? failure({ kind: 'invalid_api_key', failed: `${who} rejected the key (HTTP ${status ?? 401}).`, fix: 'Check UCODE_API_KEY in ~/.ucode/.env for a typo or trailing space.' })
+      : failure({ kind: 'blocked', failed: `Something between this computer and the AI service refused the request (HTTP ${status ?? 403}).`, fix: 'Turn off any VPN or proxy, or try another network, and send it again.' });
   }
 
   if (status !== 429 && (status === 413 || overflowed(detail) || overflowed(raw))) {
-    return new Failure({
+    return failure({
       kind: 'too_large',
-      attempted,
-      failed: `The conversation no longer fits in ${modelName(id)}: ${detail}`,
+      failed: 'The conversation no longer fits in one request.',
       fix: 'Run /new for a fresh session, or lower UCODE_MAX_CONTEXT_TOKENS so ucode folds older turns away sooner.',
-      cause: err,
     });
   }
 
   if (status === 429 || /rate[_ ]limit/i.test(raw)) {
-    const quota = googleQuota(body, detail);
-    const google = !customProvider();
-
-    // Limit 0: this key gets none of this model for free - a Pro model with
-    // billing off. Waiting never helps; it used to be retried all day.
-    if (google && quota.limit === 0) {
-      return new Failure({
-        kind: 'not_free',
-        attempted,
-        failed: `${modelName(id)} is not free on your key - Google allows it 0 free requests.`,
-        fix: `Turn on billing for the key in Google AI Studio to use it, or /model to a free one - ${modelName(DEFAULT_MODEL)} has about 500 a day.`,
-        detail: { notFree: true },
-        cause: err,
-      });
-    }
-
-    // A per-minute quota is learned, so the next requests are spaced to fit.
-    if (google && /PerMinute/i.test(quota.id) && quota.limit > 0) learnedRpm.set(id, Math.max(1, quota.limit - 1));
-
-    // `??` cannot be used to chain through Number(): Number(undefined) is NaN,
-    // which is neither null nor undefined, so it would swallow every fallback
-    // after it and the wait would silently never be found.
-    const header = err?.headers?.get?.('retry-after');
-    const asNumber = Number(header);
-    // retry-after-ms is exact and often well under a second; waiting the
-    // five-second fallback instead is time thrown away on every rate limit.
-    const exactMs = Number(err?.headers?.get?.('retry-after-ms'));
-    const asDate = header && !Number.isFinite(asNumber) ? (Date.parse(header) - Date.now()) / 1000 : NaN;
-    const retryAfter =
-      (Number.isFinite(exactMs) && exactMs > 0 ? exactMs / 1000 : null) ??
-      seconds(header) ??
-      (Number.isFinite(asNumber) && asNumber > 0 ? asNumber : null) ??
-      (asDate > 0 ? asDate : null) ??
-      seconds(/try again in ([\dhms.]+)/i.exec(detail)?.[1]) ??
-      seconds(quota.retry) ??
-      null;
-    // Google names the quota it hit - "GenerateRequestsPerDayPerProjectPerModel"
-    // - with no space or hyphen in "PerDay", and says "retry in 39s" even then:
-    // read as a per-minute limit, it was waited on and retried all day.
-    // OpenRouter's reads "free-models-per-day-high-balance".
     const meta = body?.error?.metadata ?? {};
-    const daily = /per[- ]?day|RPD|TPD|daily/i.test(`${detail} ${quota.id} ${meta.limit_source ?? ''}`);
+    const daily = /per[- ]?day|RPD|TPD|daily/i.test(`${detail} ${meta.limit_source ?? ''}`);
     const resetMs = Number(meta.headers?.['X-RateLimit-Reset'] ?? err?.headers?.get?.('x-ratelimit-reset'));
-    const resetAt = !daily ? null
-      : Number.isFinite(resetMs) && resetMs > Date.now() ? new Date(resetMs)
-        : google ? dailyReset() : null;
-    const cap = Number(meta.headers?.['X-RateLimit-Limit']) || quota.limit || null;
-    const wait = Number.isFinite(retryAfter) && retryAfter
-      ? (retryAfter >= 60 ? `${Math.ceil(retryAfter / 60)} min` : `${Math.ceil(retryAfter)}s`)
-      : null;
-    const at = resetAt ? `at ${resetAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : 'once a day';
-    if (daily && google && resetAt) spentUntil.set(id, resetAt.getTime());
-
-    // Google's daily limits are per model: Flash-Lite still has its own 500
-    // when a Flash has used its 20.
-    const failed = daily && google
-      ? `${modelName(id)}'s free requests for today${cap ? ` (${cap})` : ''} are used up.`
-      : daily
-        ? `This key's free daily limit${cap ? ` of ${cap} requests` : ''} is used up. It covers every free model, so switching will not help.`
-        : /PerMinute/i.test(quota.id) && quota.limit
-          ? `${modelName(id)} takes ${quota.limit} requests a minute on the free tier${wait ? ` — clear in ${wait}` : ''}.`
-          : `Too many requests for ${modelName(id)} just now${wait ? ` — clear in ${wait}` : ''}.`;
-    const fix = daily && google
-      ? `Each model has its own daily allowance: /model to switch${id === DEFAULT_MODEL ? '' : ` — ${modelName(DEFAULT_MODEL)} has about 500 a day`}. ${modelName(id)} starts again ${at}.`
-      : daily
-        ? `It resets ${at}. Nothing to do until then — the key is fine.`
-        : 'ucode waits these out on its own, and spaces its requests to fit. /model moves to another one.';
-
-    return new Failure({
+    const resetAt = daily && Number.isFinite(resetMs) && resetMs > Date.now() ? resetMs : null;
+    const cap = Number(meta.headers?.['X-RateLimit-Limit']) || null;
+    const retryAfter = retryDelay(err, detail);
+    const wait = retryAfter ? (retryAfter >= 60 ? `${Math.ceil(retryAfter / 60)} min` : `${Math.ceil(retryAfter)}s`) : null;
+    return failure({
       kind: 'rate_limit',
-      attempted,
-      failed,
-      fix,
-      detail: { retryAfter, daily, perModel: daily && google, resetAt: resetAt?.getTime() ?? null },
-      cause: err,
-    });
-  }
-
-  // Google's 404 is final: the model was retired ("no longer available to new
-  // users") or never existed. It used to be retried as OpenRouter's passing
-  // "no provider free right now".
-  if (!customProvider() && (status === 404 || /no longer available|is not found for API version/i.test(detail))) {
-    return new Failure({
-      kind: 'bad_model',
-      attempted,
-      failed: `${modelName(id)} is not available to this key: ${String(detail).split(/(?<=\.)\s/)[0]}`,
-      fix: `/model to pick another one${id === DEFAULT_MODEL ? '' : ` — ${modelName(DEFAULT_MODEL)} is the default`}.`,
-      detail: { status },
-      cause: err,
-    });
-  }
-
-  // On another server, a 404 on a listed model is usually a passing gap.
-  if (status === 404 || /does not exist|not found|decommissioned/i.test(raw)) {
-    if (MODELS[id]) {
-      return new Failure({
-        kind: 'server',
-        attempted,
-        failed: `No provider was free to serve ${modelName(id)} at that moment.`,
-        fix: 'ucode retries this by itself. If it keeps up, /model switches.',
-        detail: { status },
-        cause: err,
-      });
-    }
-    return new Failure({
-      kind: 'bad_model',
-      attempted,
-      failed: `No model "${id}" is available to this key.`,
-      fix: `Run /model. ucode ships with: ${Object.keys(MODELS).join(', ')}`,
-      cause: err,
+      failed: daily
+        ? `The daily limit${cap ? ` of ${cap} requests` : ''} is used up.`
+        : `Too many requests just now${wait ? ` — clear in ${wait}` : ''}.`,
+      fix: daily
+        ? `It resets ${resetAt ? `at ${clock(resetAt)}` : 'once a day'}. Nothing to do until then.`
+        : 'ucode waits these out on its own, and spaces its requests to fit.',
+      detail: { retryAfter, daily, resetAt },
     });
   }
 
@@ -829,113 +477,81 @@ export function explain(err, id) {
   // which fails the whole request. Recoverable: the loop feeds this back.
   if (body?.error?.code === 'tool_use_failed' || /tool call validation failed/i.test(detail)) {
     const attemptedName = /call tool '([^']+)'/.exec(detail)?.[1];
-    return new Failure({
+    return failure({
       kind: 'bad_tool_call',
-      attempted,
       failed: attemptedName
-        ? `The model tried to call "${attemptedName}", which is not one of its tools.`
-        : `The model produced a tool call the provider rejected: ${detail}`,
+        ? `The AI tried to call "${attemptedName}", which is not one of its tools.`
+        : 'The AI made a tool call that was rejected.',
       fix: 'Use only the tools supplied with the request.',
       detail: { attemptedName },
-      cause: err,
     });
   }
 
-  if (status === 400 && TRANSIENT.test(detail)) {
-    return new Failure({
-      kind: 'server',
-      attempted,
-      failed: `${modelName(id)}'s provider had a passing fault: ${detail}`,
-      fix: 'ucode retries this by itself. If it keeps up, /model switches.',
-      detail: { status },
-      cause: err,
+  if (status === 400 && /tool calling.*not supported/i.test(detail)) {
+    return failure({ kind: 'no_tool_support', failed: `${who} cannot call tools, which ucode needs for every task.`, fix: 'Point UCODE_MODEL at one that can.' });
+  }
+
+  if (status === 400 && !TRANSIENT.test(detail)) {
+    return failure({
+      kind: 'bad_request',
+      failed: own ? `The request was rejected as malformed (HTTP 400): ${detail}` : 'The AI service could not accept this request (HTTP 400).',
+      fix: 'The conversation has something in it that will not be accepted. /new starts a fresh one.',
     });
   }
 
-  if (status === 400) {
-    const noTools = /tool calling.*not supported/i.test(detail);
-    return new Failure({
-      kind: noTools ? 'no_tool_support' : 'bad_request',
-      attempted,
-      failed: noTools
-        ? `${modelName(id)} cannot call tools, which ucode needs for every task.`
-        : `The request was rejected as malformed (HTTP 400): ${detail}`,
-      fix: noTools
-        ? 'Run /model and pick another one.'
-        : 'The conversation has something in it the provider will not accept. /new starts a fresh one.',
-      cause: err,
-    });
+  // On another server a 404 is nearly always a model name with a typo.
+  if (status === 404 || (own && /does not exist|model.*not found|decommissioned/i.test(raw))) {
+    return own
+      ? failure({ kind: 'bad_model', failed: `${who} has nothing for that request (HTTP 404).`, fix: 'Check UCODE_BASE_URL and UCODE_MODEL.' })
+      : failure(fromService({ code: 'not_found' }));
   }
 
-  if (status === 413 || /too large|context.*length/i.test(detail)) {
-    return new Failure({
-      kind: 'too_large',
-      attempted,
-      failed: `The conversation no longer fits in ${modelName(id)}: ${detail}`,
-      fix: 'Run /new for a fresh session, or lower UCODE_MAX_CONTEXT_TOKENS so ucode folds older turns away sooner.',
-      cause: err,
-    });
-  }
-
-  // OpenRouter drops a request when the upstream goes quiet on it. That is the
-  // ordinary failure mode of a busy free endpoint, and of a big reasoning model
-  // that spends a long time thinking before its first token. Nothing was
+  // A request dropped because nothing came back in time. Nothing was
   // generated, so retrying is safe — and ask() does it before anyone notices.
   if (
-    status === 408 || status === 504 || status === 524 || status === 522 ||
-    err?.name === 'APIConnectionTimeoutError' ||
-    /idle timeout|timed out|timeout/i.test(detail) || /idle timeout|timed out/i.test(raw)
+    [408, 504, 522, 524].includes(status) || err?.name === 'APIConnectionTimeoutError' ||
+    /idle timeout|timed out|timeout/i.test(detail) || /idle timeout|timed out|ETIMEDOUT|UND_ERR_\w*TIMEOUT/i.test(raw)
   ) {
-    return new Failure({
-      kind: 'timeout',
-      attempted,
-      failed: `${modelName(id)} sent nothing back in time — the provider dropped the request.`,
-      fix: 'ucode already retried. Google is busy right now — send again, or /model to another one.',
-      detail: { status },
-      cause: err,
-    });
+    return failure({ kind: 'timeout', failed: `${who} sent nothing back in time.`, fix: `ucode already asked again. Send it once more in a minute. ${own ? '' : DOCTOR}`.trim(), detail: { status } });
   }
 
-  if (status >= 500 || /internal|unavailable|overloaded/i.test(raw)) {
-    return new Failure({
+  if (status >= 500 || status === 400) {
+    return failure({
       kind: 'server',
-      attempted,
-      failed: `Google's servers are busy right now (HTTP ${status}). That is their side, not yours.`,
-      fix: 'Wait a few seconds and send again. If it persists, /model to another one.',
-      cause: err,
+      failed: `${who} is having trouble right now (HTTP ${status}). That is its side, not yours.`,
+      fix: `Wait a minute and send again. ${own ? '' : DOCTOR}`.trim(),
+      detail: { status },
     });
   }
 
   // `terminated` and `premature close` are what a connection dropped part way
   // through a reply looks like. Nothing usable arrived, so it is safe to send
-  // again — and on a free endpoint under load it happens often enough that
-  // treating it as fatal would be the single most visible flaw in the agent.
+  // again — and it happens often enough that treating it as fatal would be the
+  // single most visible flaw in the agent.
   if (
-    /ENOTFOUND|ECONNREFUSED|ECONNRESET|EAI_AGAIN|ETIMEDOUT|EPIPE|network|fetch failed|failed to fetch|socket hang up|terminated|premature close|other side closed|UND_ERR|upstream connect|connection (?:error|refused|lost)|socket connection was closed|reset before headers|getaddrinfo/i.test(raw) ||
-    err?.name === 'APIConnectionError' ||
-    (err instanceof TypeError && /terminated/i.test(raw))
+    /ENOTFOUND|ECONNREFUSED|ECONNRESET|ECONNABORTED|ENETUNREACH|EHOSTUNREACH|EAI_AGAIN|EPIPE|network|fetch failed|failed to fetch|socket hang up|terminated|premature close|other side closed|UND_ERR|upstream connect|connection (?:error|refused|lost)|socket connection was closed|reset before headers|getaddrinfo/i.test(raw) ||
+    err?.name === 'APIConnectionError'
   ) {
-    return new Failure({
+    // No DNS answer or no route: the machine is offline, and saying so beats
+    // a raw "getaddrinfo ENOTFOUND" on a demo screen.
+    const offline = /ENOTFOUND|EAI_AGAIN|getaddrinfo|ENETUNREACH|EHOSTUNREACH/i.test(raw);
+    return failure({
       kind: 'network',
-      attempted,
-      // No DNS answer: the machine is offline, and saying so
-      // beats a raw "getaddrinfo ENOTFOUND" on a demo screen.
-      failed: /ENOTFOUND|EAI_AGAIN|getaddrinfo/i.test(raw)
-        ? 'ucode could not reach Google — this computer looks offline.'
-        : `The connection to Google dropped: ${raw}`,
-      fix:
-        'ucode retries this by itself. If it keeps happening, check the Wi-Fi, ' +
-        'VPN and any proxy (HTTPS_PROXY), then send again.',
-      cause: err,
+      failed: offline ? 'This computer looks offline: the AI service could not be found.'
+        : own && /ECONNREFUSED/.test(raw) ? 'Nothing is running at UCODE_BASE_URL.'
+          : 'The connection to the AI service dropped.',
+      fix: 'ucode retries this by itself. If it keeps happening, check the Wi-Fi, VPN and any proxy (HTTPS_PROXY), then send again.',
     });
   }
 
-  return new Failure({
+  if (TRANSIENT.test(raw)) {
+    return failure({ kind: 'server', failed: `${who} is having trouble right now.`, fix: 'Wait a minute and send again.', detail: { status } });
+  }
+
+  return failure({
     kind: 'unknown',
-    attempted,
-    failed: detail,
-    fix: 'Retry once. If it repeats, run ucode --debug for the full trace.',
-    cause: err,
+    failed: own ? detail : 'Something unexpected came back from the AI service.',
+    fix: 'Send it once more. If it repeats, start ucode with --debug for the full trace.',
   });
 }
 
@@ -950,21 +566,14 @@ const pause = (ms) => new Promise((r) => setTimeout(r, ms));
  *
  * @param {Array}  messages neutral messages
  * @param {Array}  [tools]  neutral tool definitions
- * @param {object} [opts]   { model, temperature, signal, maxOutputTokens,
+ * @param {object} [opts]   { temperature, signal, maxOutputTokens,
  *                            reasoning, attempts, onText, onThinking, onWait }
  */
 export async function ask(messages, tools = [], opts = {}) {
-  const id = opts.model || current;
-
   const request = {
-    model: id,
+    // The service decides which model answers; only another server is told.
+    model: customProvider() ? process.env.UCODE_MODEL || 'default' : 'ucode',
     messages: wireMessages(messages),
-    // Ask for the working. Without it OpenRouter withholds reasoning entirely,
-    // and on a reasoning model that *is* the whole reply until the very end:
-    // the socket sits silent for the length of the think, the screen shows
-    // nothing, and the provider eventually drops the request as idle. Asking
-    // for it fixes the blank screen and the dropped request together. Models
-    // that do not reason ignore the flag.
   };
 
   const wired = wireTools(tools);
@@ -975,9 +584,7 @@ export async function ask(messages, tools = [], opts = {}) {
   if (opts.temperature !== undefined) request.temperature = opts.temperature;
   if (opts.maxOutputTokens) request.max_tokens = opts.maxOutputTokens;
   if (opts.reasoning) request.reasoning = opts.reasoning;
-  // A model that refuses thinking levels never gets one, and never turns them
-  // off for the others (see effortRejected below).
-  const effortWanted = Boolean(opts.effort) && thinkingOn() && MODELS[id]?.thinks !== false;
+  const effortWanted = Boolean(opts.effort) && thinkingOn();
   if (effortWanted) request.reasoning_effort = opts.effort;
 
   // A side call (the design review) passes fewer: it is better skipped than
@@ -995,23 +602,23 @@ export async function ask(messages, tools = [], opts = {}) {
 
   for (let attempt = 1; attempt <= attempts; attempt++) {
     try {
-      await pace(id, opts);
+      await pace(opts);
       let reply;
       if (opts.onText) {
-        reply = await streamed(request, callOpts, id);
+        reply = await streamed(request, callOpts);
       } else {
         const { data, response } = await connection().chat.completions
           .create(request, { signal: opts.signal })
           .withResponse();
-        noteLimits(response?.headers);
-        reply = normalize(data, id, request.tools?.map((t) => t.function.name));
+        notAPage(response);
+        reply = normalize(data, request.tools?.map((t) => t.function.name));
       }
       stalls = 0;
       if (request.reasoning_effort === undefined && effortWanted) effortRejected = true;
       return reply;
     } catch (err) {
-      noteLimits(err?.headers);
-      problem = explain(err, id);
+      problem = explain(err, opts.signal?.aborted);
+      if (printed) problem.detail.printed = true; // the loop says it is starting over
 
       // A server that does not know reasoning_effort rejects the whole request.
       // Asked once more without it; only if that works is it left off for good,
@@ -1023,14 +630,15 @@ export async function ask(messages, tools = [], opts = {}) {
       }
 
       // Retrying a model that keeps freezing only repeats the wait. After a
-      // few in a row, say so and hand the choice back.
-      if (problem.detail?.stalled && ++stalls >= MAX_STALLS) {
+      // few in a row, say so and stop.
+      if (!problem.detail?.stalled) stalls = 0;
+      else if (++stalls >= MAX_STALLS) {
         stalls = 0;
         throw new Failure({
           kind: 'stalled',
-          attempted: `asking ${modelName(id)} for a reply`,
-          failed: `${modelName(id)} froze ${MAX_STALLS} times in a row — it took the request and then sent nothing.`,
-          fix: 'Google is struggling with it right now. Run /model and pick another one.',
+          attempted: ASKING,
+          failed: `The AI service froze ${MAX_STALLS} times in a row: it took the request and then sent nothing.`,
+          fix: `Wait a few minutes and send again. ${DOCTOR}`,
           cause: problem,
         });
       }
@@ -1039,12 +647,17 @@ export async function ask(messages, tools = [], opts = {}) {
       // making the user retype their message. Free endpoints often refuse
       // without saying how long to wait, so when there is no retry-after the
       // pauses grow on their own — 5s, 10s, 20s — and only then does the
-      // error go up to the loop, which moves to another model.
+      // error go up to the loop, which waits longer.
+      // What it says to wait is believed once. A pool that is still full after
+      // that says "one second" every time, and asking each second keeps it full.
       const told = problem.detail?.retryAfter;
-      const wait = Number.isFinite(told) && told > 0 && told <= 90 ? told : RATE_LIMIT_BACKOFF[attempt - 1];
+      const grown = RATE_LIMIT_BACKOFF[attempt - 1];
+      const wait = Number.isFinite(told) && told > 0 && told <= 90
+        ? (attempt === 1 ? told : Math.max(told, grown ?? told))
+        : grown;
       if (
         problem.kind === 'rate_limit' && !problem.detail?.daily &&
-        wait && attempt < attempts && printed === 0 && !opts.signal?.aborted
+        wait && attempt < attempts && printed === 0 && !problem.detail?.handed && !opts.signal?.aborted
       ) {
         const until = Date.now() + wait * 1000;
         while (Date.now() < until && !opts.signal?.aborted) {
@@ -1060,7 +673,6 @@ export async function ask(messages, tools = [], opts = {}) {
       if (!worthRetrying || attempt === attempts || opts.signal?.aborted) break;
       if (printed > 0) break; // half an answer is on screen; do not print it twice
       if (problem.detail?.handed) break; // its first tool calls are already running
-      if (problem.kind === 'timeout' && backupFor(id)) break; // one freeze is enough: the loop moves to the backup
 
       // A stalled provider needs longer to come back than a dropped socket
       // does, and the wait is narrated so a slow turn never looks like a hang.
@@ -1068,7 +680,7 @@ export async function ask(messages, tools = [], opts = {}) {
         ? 1500 * 2 ** (attempt - 1)
         : 400 * 2 ** (attempt - 1);
       opts.onWait?.(
-        `${problem.kind === 'timeout' ? 'provider stalled' : 'connection failed'} — ` +
+        `${problem.kind === 'timeout' ? 'no answer yet' : problem.kind === 'server' ? 'the AI service is having trouble' : 'connection dropped'} — ` +
         `retrying (${attempt + 1}/${attempts})`
       );
       await pause(backoff);
@@ -1079,7 +691,7 @@ export async function ask(messages, tools = [], opts = {}) {
 }
 
 /**
- * Gemma writes its thinking into the reply itself, between <thought> tags,
+ * Some models write their thinking into the reply itself, between <thought> tags,
  * and it was shown as part of the answer. Split out as it streams - a tag can
  * arrive in pieces - so thinking goes where thinking goes. flush() hands back
  * whatever was held at the end.
@@ -1121,8 +733,19 @@ export function thoughtFilter() {
   return split;
 }
 
+/** A hotel or café sign-in page answers every request with a web page of its own. */
+function notAPage(response) {
+  if (!/text\/html/i.test(response?.headers?.get?.('content-type') ?? '')) return;
+  throw new Failure({
+    kind: 'blocked',
+    attempted: ASKING,
+    failed: 'A web page came back instead of a reply.',
+    fix: 'The network is probably asking you to sign in. Open any site in a browser, sign in to the Wi-Fi, and send it again.',
+  });
+}
+
 /** Collect a streamed reply, handing deltas out as they land. */
-async function streamed(request, opts, id) {
+async function streamed(request, opts) {
   // A watchdog of its own, so a frozen stream can be ended without it looking
   // like the user pressed stop.
   const quiet = new AbortController();
@@ -1136,9 +759,9 @@ async function streamed(request, opts, id) {
   const limit = () => (started ? stallLimit() : firstReplyLimit());
   const frozen = (cause) => new Failure({
     kind: 'timeout',
-    attempted: `asking ${modelName(id)} for a reply`,
-    failed: `${modelName(id)} went silent for ${Math.round(limit() / 1000)}s, so ucode stopped waiting.`,
-    fix: 'ucode asks again by itself. If it keeps freezing, /model to another one.',
+    attempted: ASKING,
+    failed: `The AI service went silent for ${Math.round(limit() / 1000)}s, so ucode stopped waiting.`,
+    fix: `ucode asks again by itself. If it keeps freezing, wait a few minutes. ${DOCTOR}`,
     detail: { stalled: true, handed: handed.size },
     cause,
   });
@@ -1149,7 +772,7 @@ async function streamed(request, opts, id) {
 
   let text = '';
   let reasoning = '';
-  let finishReason = 'stop';
+  let finishReason = null;
   let usage = null;
   const split = thoughtFilter();
   const partial = new Map();
@@ -1165,7 +788,7 @@ async function streamed(request, opts, id) {
         { signal: quiet.signal }
       )
       .withResponse();
-    noteLimits(response?.headers);
+    notAPage(response);
 
     for await (const chunk of stream) {
       if (opts.signal?.aborted) break;
@@ -1178,8 +801,8 @@ async function streamed(request, opts, id) {
       if (!choice) continue;
       if (choice.finish_reason) finishReason = choice.finish_reason;
 
-      // Reasoning arrives on a separate channel: `reasoning` on OpenRouter,
-      // `reasoning_content` on some upstreams.
+      // Reasoning arrives on a channel of its own: `reasoning` on some
+      // servers, `reasoning_content` on others.
       const thinking = delta.reasoning ?? delta.reasoning_content;
       if (thinking) {
         reasoning += thinking;
@@ -1230,8 +853,11 @@ async function streamed(request, opts, id) {
       }
     }
   } catch (err) {
-    if (!stalled || opts.signal?.aborted) throw err;
-    throw frozen(err);
+    if (stalled && !opts.signal?.aborted) throw frozen(err);
+    // Calls already handed over are running: asking again would run them twice.
+    const problem = explain(err, opts.signal?.aborted);
+    if (handed.size) problem.detail.handed = handed.size;
+    throw problem;
   } finally {
     clearTimeout(timer);
     opts.signal?.removeEventListener('abort', stop);
@@ -1240,6 +866,11 @@ async function streamed(request, opts, id) {
   // Carrying on from there would run a half-written tool call: JSON repair
   // closes a cut-off file write, and the truncated file lands on disk.
   if (stalled && !opts.signal?.aborted) throw frozen();
+  // So can a dropped connection. Every finished reply says why it finished;
+  // one that does not was cut off, and is never run as if it were whole.
+  if (!finishReason && !opts.signal?.aborted) {
+    throw new Failure({ attempted: ASKING, ...fromService({ code: 'cut' }), detail: { handed: handed.size } });
+  }
   // What was held back in case it began a tag is drawn too, not only kept.
   const tail = split.flush();
   if (tail.text) {
@@ -1266,8 +897,7 @@ async function streamed(request, opts, id) {
       totalTokens: usage?.total_tokens ?? 0,
       cachedTokens: usage?.prompt_tokens_details?.cached_tokens ?? 0,
     },
-    finishReason,
-    model: id,
+    finishReason: finishReason ?? 'stop',
   };
 }
 
@@ -1485,14 +1115,16 @@ export function readCall({ id, name, raw, cutOff = false, names, extra }) {
         return call;
       }
     }
+    if (cutOff) call.cutOff = true;
     call.parseError = `${err.message} — the raw arguments were: ${text.slice(0, 300)}`;
   }
   return call;
 }
 
-function normalize(data, id, names) {
+function normalize(data, names) {
   const choice = data?.choices?.[0];
-  const message = choice?.message ?? {};
+  if (!choice?.message) throw new Failure({ attempted: ASKING, ...fromService({ code: 'cut' }) });
+  const message = choice.message;
 
   const toolCalls = (message.tool_calls ?? []).map((c) =>
     readCall({ id: c.id, name: c.function?.name, raw: c.function?.arguments, cutOff: choice?.finish_reason === 'length', names, extra: c.extra_content })
@@ -1508,7 +1140,7 @@ function normalize(data, id, names) {
   if (!text && toolCalls.length === 0 && finishReason === 'length') {
     throw new Failure({
       kind: 'no_content',
-      attempted: `asking ${modelName(id)} for a reply`,
+      attempted: ASKING,
       failed: 'The reply hit the output limit before producing anything at all.',
       fix: 'Ask for something shorter, or split the task into steps.',
       detail: { finishReason },
@@ -1526,6 +1158,5 @@ function normalize(data, id, names) {
       cachedTokens: u.prompt_tokens_details?.cached_tokens ?? 0,
     },
     finishReason,
-    model: id,
   };
 }

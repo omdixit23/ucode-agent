@@ -33,8 +33,7 @@ import { parseSkill, autoLoadFor, catalogue, findSkill } from '../src/core/skill
 import { titleFrom, newSession, save, load, list, removeAll } from '../src/core/history.js';
 import { usage, tooBig, fold, forSummary } from '../src/core/window.js';
 import {
-  MODELS, DEFAULT_MODEL, setModel, model, modelName, modelList,
-  estimateTokens, estimateConversation, contextLimit, explain, fallbackFor, FALLBACKS, readCall,
+  estimateTokens, estimateConversation, contextLimit, explain, readCall,
   ask, resetConnection, MAX_STALLS,
 } from '../src/core/provider.js';
 import { Agent, lean } from '../src/core/loop.js';
@@ -171,7 +170,7 @@ function fakeScreen(cols = 100, rows = 30) {
   const s = new Screen({ cwd: 'C:/projects/app', input, output });
   s.cols = cols;
   s.rows = rows;
-  s.setFacts({ cwd: 'C:/projects/app', model: 'Nemotron 3 Ultra', title: 'A session', percent: 4 });
+  s.setFacts({ cwd: 'C:/projects/app', model: 'Model X', title: 'A session', percent: 4 });
   return { screen: s, written };
 }
 
@@ -257,55 +256,6 @@ await test('the "+ file" button is where it is drawn, and a click or ctrl+o asks
   eq(screen.attachments.length, 0, 'and goes with one message only');
 });
 
-await test('the mic button listens, and enter or ctrl+t decide what happens to the words', async () => {
-  const { isSilent, cleanTranscript, recordersFor, startRecording } = await import('../src/core/voice.js');
-  const wav = (peak, samples = 16000) => {
-    const b = Buffer.alloc(44 + samples * 2);
-    b.write('RIFF', 0); b.write('data', 36);
-    for (let i = 0; i < samples; i++) b.writeInt16LE(i % 50 === 0 ? peak : 0, 44 + i * 2);
-    return b;
-  };
-  ok(isSilent(wav(300), 800), 'room noise is silence');
-  ok(!isSilent(wav(-5000), 800), 'speech is not');
-  ok(isSilent(wav(5000, 1000), 800), 'a blip under a third of a second is nothing');
-  eq(cleanTranscript('"Make me a\n to-do app."\n'), 'Make me a to-do app.');
-  eq(cleanTranscript(null), '');
-
-  eq(recordersFor('win32', 'x.wav')[0].cmd, 'powershell.exe');
-  eq(recordersFor('darwin', 'x.wav').map((r) => r.cmd).join(','), 'rec,ffmpeg');
-  eq(recordersFor('linux', 'x.wav')[0].cmd, 'arecord');
-  const { EventEmitter } = await import('node:events');
-  const missing = () => {
-    const child = new EventEmitter();
-    queueMicrotask(() => child.emit('error', Object.assign(new Error('nope'), { code: 'ENOENT' })));
-    return child;
-  };
-  const why = await startRecording({ platform: 'darwin', run: missing }).then(() => '', (err) => err.message);
-  ok(/brew install sox/.test(why), 'no recorder says how to get one');
-
-  const { screen } = fakeScreen(100, 30);
-  screen.add('hello');
-  const calls = [];
-  screen.onMic = (action) => calls.push(action);
-  screen.onKey('\x14');
-  screen.onMouse(0, screen.micFrom, screen.rows - 1, 'M');
-  eq(calls.join(','), 'toggle,toggle', 'ctrl+t and a click both press the mic');
-  screen.setListening('listening');
-  ok(bare(screen.statusRow()).includes('listening'), 'the chip says it is listening');
-  screen.onKey('\r');
-  screen.onKey('\x1b');
-  eq(calls.slice(2).join(','), 'send,cancel', 'enter sends, esc cancels');
-  screen.setListening(null);
-  screen.buffer = 'build';
-  screen.cursor = 5;
-  screen.insertText('a quiz app');
-  eq(screen.buffer, 'build a quiz app', 'the words join what was typed');
-  let sent = null;
-  screen.submit = (text) => { sent = text; };
-  screen.insertText('now', { send: true });
-  eq(sent, 'build a quiz app now', 'send presses enter for them');
-});
-
 await test('files passed to create_app without the folder still land inside the app', async () => {
   const { intoFolder } = await import('../src/tools/scaffold.js');
   const files = intoFolder([
@@ -384,7 +334,7 @@ await test('it carries the mode, the model and the percentage — and nothing el
   const { screen } = fakeScreen();
   const row = bare(screen.statusRow());
   ok(row.includes('BUILD'), `no mode in "${row}"`);
-  ok(row.includes('Nemotron 3 Ultra'), `no model in "${row}"`);
+  ok(row.includes('Model X'), `no model in "${row}"`);
   ok(/\b4%/.test(row), `no percentage in "${row}"`);
   ok(!/OpenRouter/i.test(row), 'the provider name should be gone');
   ok(!/\d{1,2} \w{3} \d{4}/.test(row), 'no date down here');
@@ -1292,7 +1242,7 @@ await test('a title is taken from the first real line', () => {
 });
 
 await test('a session round-trips through disk', async () => {
-  const session = newSession(sandbox, DEFAULT_MODEL);
+  const session = newSession(sandbox);
   session.messages.push({ role: 'user', content: 'make a dashboard' });
   session.messages.push({ role: 'assistant', content: 'done' });
   await save(session, { home: fakeHome });
@@ -1312,7 +1262,7 @@ await test('the listing carries what each conversation was about', async () => {
 });
 
 await test('conversations from this folder come first', async () => {
-  const elsewhere = newSession(path.join(tmp, 'somewhere-else'), DEFAULT_MODEL);
+  const elsewhere = newSession(path.join(tmp, 'somewhere-else'));
   elsewhere.messages.push({ role: 'user', content: 'unrelated work' });
   await save(elsewhere, { home: fakeHome });
 
@@ -1417,47 +1367,9 @@ await test('tool traffic is trimmed for the summarizer', () => {
 
 section('models');
 
-await test('the Google models are offered, each named and noted', () => {
-  const ids = Object.keys(MODELS);
-  eq(ids, [
-    'gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash', 'gemini-3.5-flash',
-    'gemini-3.1-flash-lite', 'gemini-3-flash-preview', 'gemma-4-31b-it', 'gemini-3.1-pro-preview', 'gemini-pro-latest',
-  ]);
-  eq(ids.filter((id) => MODELS[id].paid), ['gemini-3.1-pro-preview', 'gemini-pro-latest'], 'Pro is marked paid');
-  for (const id of ids) ok(MODELS[id].name && MODELS[id].note, `${id} needs a name and a note`);
-});
-
-await test('the default is Gemini 3.5 Flash-Lite', () => {
-  eq(DEFAULT_MODEL, 'gemini-3.5-flash-lite');
-  eq(modelName(DEFAULT_MODEL), 'Gemini 3.5 Flash-Lite');
-});
-
 await test('a tool call keeps its thought signature for the next step', () => {
   const call = readCall({ id: '1', name: 'say', raw: '{"text":"hi"}', extra: { google: { thought_signature: 'sig' } } });
   eq(call.extra.google.thought_signature, 'sig');
-});
-
-await test('the model you chose is the model you keep', () => {
-  // Switching models mid-build is off unless asked for: every caller reads a
-  // null here as "wait, then try the same one again".
-  eq(fallbackFor(DEFAULT_MODEL), null, 'no hand-over without UCODE_FALLBACK=1');
-  eq(fallbackFor('gemini-3.1-flash-lite', new Set()), null);
-});
-
-await test('a busy model has somewhere to go once switching is asked for', () => {
-  const was = process.env.UCODE_FALLBACK;
-  process.env.UCODE_FALLBACK = '1';
-  try {
-    const next = fallbackFor(DEFAULT_MODEL);
-    ok(next && next !== DEFAULT_MODEL, `got ${next}`);
-    ok(MODELS[next], 'the fallback is one of the five');
-    const tried = new Set(FALLBACKS);
-    eq(fallbackFor(DEFAULT_MODEL, tried), null, 'nothing left once every model was tried');
-    eq(fallbackFor(FALLBACKS.at(-1), new Set()), FALLBACKS[0], 'the chain wraps around');
-  } finally {
-    if (was === undefined) delete process.env.UCODE_FALLBACK;
-    else process.env.UCODE_FALLBACK = was;
-  }
 });
 
 await test('update versions compare as numbers, not strings', () => {
@@ -1467,69 +1379,7 @@ await test('update versions compare as numbers, not strings', () => {
   ok(!newer('1.3.9', '1.4.0'));
 });
 
-await test('the list is locked to those five', () => {
-  const before = model();
-  try {
-    setModel('gemini-3.5-flash-lite');
-    eq(modelName(), 'Gemini 3.5 Flash-Lite');
-    const err = new Error('should have thrown');
-    try {
-      setModel('openai/gpt-4o');
-      throw err;
-    } catch (e) {
-      if (e === err) throw e;
-      eq(e.kind, 'bad_model');
-    }
-    eq(model(), 'gemini-3.5-flash-lite', 'a rejected switch must not change anything');
-  } finally {
-    setModel(before);
-  }
-});
-
-await test('exactly one model is marked active', () => {
-  const active = modelList().filter((m) => m.active);
-  eq(active.length, 1);
-  eq(active[0].id, model());
-});
-
-await test('the context limit follows the model', () => {
-  const before = model();
-  try {
-    setModel('gemini-3.1-flash-lite');
-    eq(contextLimit(), MODELS['gemini-3.1-flash-lite'].context);
-    setModel('gemini-3.5-flash-lite');
-    eq(contextLimit(), MODELS['gemini-3.5-flash-lite'].context);
-  } finally {
-    setModel(before);
-  }
-});
-
-await test('a retry on the same model does not claim to have switched', async () => {
-  const before = model();
-  const fallback = process.env.UCODE_FALLBACK;
-  delete process.env.UCODE_FALLBACK;
-  process.env.UCODE_BACKUP = '0'; // no backup either: the same model is asked again
-  try {
-    setModel('gemini-3.5-flash');
-    const agent = new Agent({ cwd: process.cwd() });
-    const notes = [];
-    agent.full = false;
-    agent.ui = { note: (t) => notes.push(t), startSpinner() {}, updateSpinner() {}, stopSpinner() {} };
-    agent.failovers = 0;
-    agent.tried = new Set([model()]);
-    const started = Date.now();
-    ok(await agent.failover({ kind: 'timeout' }));
-    eq(model(), 'gemini-3.5-flash');
-    eq(notes, ['Gemini 3.5 Flash was too slow to answer — asking it again']);
-    ok(Date.now() - started < 15_000, 'a timeout should not sit out the rate-limit minute');
-  } finally {
-    if (fallback !== undefined) process.env.UCODE_FALLBACK = fallback;
-    delete process.env.UCODE_BACKUP;
-    setModel(before);
-  }
-});
-
-// A stand-in for OpenRouter: `reply(res, n)` decides what request n gets.
+// A stand-in for the service: `reply(res, n)` decides what request n gets.
 async function fakeProvider(reply, fn) {
   const http = await import('node:http');
   let n = 0;
@@ -1544,13 +1394,12 @@ async function fakeProvider(reply, fn) {
   const saved = { url: process.env.UCODE_BASE_URL, stall: process.env.UCODE_STALL_MS, key: process.env.UCODE_API_KEY };
   process.env.UCODE_BASE_URL = `http://127.0.0.1:${server.address().port}`;
   process.env.UCODE_STALL_MS = '400';
-  process.env.UCODE_BACKUP = '0'; // these tests are about retrying one model; the backup is the loop's job
   process.env.UCODE_API_KEY ||= 'sk-or-test';
   resetConnection();
   try {
     return await fn(() => n);
   } finally {
-    for (const [k, v] of [['UCODE_BACKUP', undefined], ['UCODE_BASE_URL', saved.url], ['UCODE_STALL_MS', saved.stall], ['UCODE_API_KEY', saved.key]]) {
+    for (const [k, v] of [['UCODE_BASE_URL', saved.url], ['UCODE_STALL_MS', saved.stall], ['UCODE_API_KEY', saved.key]]) {
       if (v === undefined) delete process.env[k]; else process.env[k] = v;
     }
     resetConnection();
@@ -1563,7 +1412,7 @@ const chunk = (delta, finish = null) =>
   `data: ${JSON.stringify({ id: 'x', object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
 
 await test('a long silence before the reply starts is waited out, one mid-reply is not', async () => {
-  // Gemini sends a tool call whole, at the end: the wait before the first
+  // A tool call can be sent whole, at the end: the wait before the first
   // piece can be long and is not a freeze. Once it is arriving, a gap is.
   process.env.UCODE_FIRST_REPLY_MS = '3000';
   try {
@@ -1637,13 +1486,13 @@ await test('a slow stream that keeps sending is left alone', async () => {
   );
 });
 
-await test('a model that keeps freezing stops the turn and says to switch', async () => {
+await test('a service that keeps freezing stops the turn and says what to do', async () => {
   await fakeProvider(
     () => {},
     async (count) => {
       const err = await throws(() => ask([{ role: 'user', content: 'hi' }], [], { onText() {} }), 'stalled');
       eq(count(), MAX_STALLS);
-      ok(/\/model/.test(err.fix));
+      ok(/\/doctor/.test(err.fix), err.fix);
     }
   );
 });
@@ -1701,25 +1550,6 @@ await test('a page that still had problems is looked at again after the fix roun
   agent.lookAgain = 'relook/index.html';
   await agent.lookOnceThisTurn(sandbox, ['relook/app.js']);
   ok(notes.some((n) => n.includes('LOOKED')), `a script-only fix still gets the page opened again: ${notes}`);
-});
-
-await test('an overloaded Flash-Lite hands the build to Flash, and only for overload', async () => {
-  const { backupFor, setModel, model } = await import('../src/core/provider.js');
-  const { Agent } = await import('../src/core/loop.js');
-  eq(backupFor('gemini-3.5-flash-lite'), 'gemini-3.5-flash');
-  eq(backupFor('gemini-3.1-flash-lite'), 'gemini-3.5-flash');
-  eq(backupFor('gemini-3.5-flash'), null, 'Flash has nowhere to go: the two would hand a build back and forth');
-  eq(backupFor('gemini-3.8-flash'), 'gemini-3.5-flash-lite', 'a newer Flash carries on, for now, on the default');
-  const was = model();
-  const agent = new Agent({ cwd: sandbox });
-  const notes = [];
-  agent.ui = { note: (t) => notes.push(t), startSpinner() {}, updateSpinner() {}, stopSpinner() {} };
-  agent.failovers = 0; agent.tried = new Set();
-  setModel('gemini-3.5-flash-lite');
-  ok(await agent.failover({ kind: 'server' }));
-  eq(model(), 'gemini-3.5-flash');
-  ok(/carrying on with Gemini 3.5 Flash/.test(notes[0] ?? ''), notes[0]);
-  setModel(was);
 });
 
 await test('a file written beside the app it belongs to goes into the app', async () => {
@@ -1900,29 +1730,29 @@ await test('a dropped socket is a retryable network failure, not a mystery', () 
   // TypeError whose real reason is only on the cause.
   const err = new TypeError('terminated');
   err.cause = Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' });
-  const f = explain(err, DEFAULT_MODEL);
+  const f = explain(err);
   eq(f.kind, 'network');
   ok(f.failed.includes('terminated') || f.failed.includes('other side closed'));
 });
 
 await test('the usual connection errors land in the same place', () => {
   for (const message of ['fetch failed', 'socket hang up', 'ECONNRESET', 'getaddrinfo EAI_AGAIN']) {
-    eq(explain(new Error(message), DEFAULT_MODEL).kind, 'network', `for "${message}"`);
+    eq(explain(new Error(message)).kind, 'network', `for "${message}"`);
   }
 });
 
 await test('a rate limit carries how long to wait', () => {
   const err = Object.assign(new Error('Rate limit reached, try again in 12s'), { status: 429 });
-  const f = explain(err, DEFAULT_MODEL);
+  const f = explain(err);
   eq(f.kind, 'rate_limit');
   eq(f.detail.retryAfter, 12);
   ok(!f.detail.daily);
 });
 
-/** Run with another OpenAI-compatible server configured instead of Google. */
+/** Run with another OpenAI-compatible server configured instead of ucode's own. */
 const onOtherServer = (fn) => {
   const was = process.env.UCODE_BASE_URL;
-  process.env.UCODE_BASE_URL = 'https://openrouter.ai/api/v1';
+  process.env.UCODE_BASE_URL = 'https://example.com/v1';
   try { return fn(); } finally {
     if (was === undefined) delete process.env.UCODE_BASE_URL; else process.env.UCODE_BASE_URL = was;
   }
@@ -1930,20 +1760,17 @@ const onOtherServer = (fn) => {
 
 await test('a daily cap is not something to wait out', () => {
   const err = Object.assign(new Error('Rate limit exceeded: requests per day'), { status: 429 });
-  const other = onOtherServer(() => explain(err, DEFAULT_MODEL));
+  const other = onOtherServer(() => explain(err));
   eq(other.kind, 'rate_limit');
   ok(other.detail.daily);
-  ok(!other.fix.includes('/model'), 'where one cap covers every model, switching is no advice');
-  const google = explain(err, 'gemini-3.8-flash');
-  ok(google.detail.daily && google.fix.includes('/model'), 'on Google each model has its own, so switching is the advice');
 });
 
 await test('retry-after-ms is honoured exactly, and an HTTP date works too', () => {
   const headers = (h) => ({ get: (name) => h[name] ?? null });
-  const ms = explain(Object.assign(new Error('429'), { status: 429, headers: headers({ 'retry-after-ms': '250' }) }), DEFAULT_MODEL);
+  const ms = explain(Object.assign(new Error('429'), { status: 429, headers: headers({ 'retry-after-ms': '250' }) }));
   eq(ms.detail.retryAfter, 0.25);
   const date = new Date(Date.now() + 30_000).toUTCString();
-  const at = explain(Object.assign(new Error('429'), { status: 429, headers: headers({ 'retry-after': date }) }), DEFAULT_MODEL);
+  const at = explain(Object.assign(new Error('429'), { status: 429, headers: headers({ 'retry-after': date }) }));
   ok(at.detail.retryAfter > 20 && at.detail.retryAfter <= 31, `got ${at.detail.retryAfter}`);
 });
 
@@ -1953,35 +1780,33 @@ await test('a 400 saying the conversation is too long is an overflow, which fold
     'prompt is too long: 280000 tokens > 262144 maximum',
     'Input token count exceeds the maximum number of tokens allowed',
   ]) {
-    eq(explain(Object.assign(new Error(message), { status: 400 }), DEFAULT_MODEL).kind, 'too_large', message);
+    eq(explain(Object.assign(new Error(message), { status: 400 })).kind, 'too_large', message);
   }
-  eq(explain(Object.assign(new Error('rate limit: too many tokens per minute'), { status: 429 }), DEFAULT_MODEL).kind,
+  eq(explain(Object.assign(new Error('rate limit: too many tokens per minute'), { status: 429 })).kind,
     'rate_limit', 'a speed limit is not a size limit');
 });
 
 await test('a passing upstream fault on a 400 is retried, not reported as a bad request', () => {
-  eq(explain(Object.assign(new Error('400 Provider returned error'), { status: 400 }), DEFAULT_MODEL).kind, 'server');
-  eq(explain(Object.assign(new Error('400 model is overloaded, try again later'), { status: 400 }), DEFAULT_MODEL).kind, 'server');
-  eq(explain(Object.assign(new Error('400 invalid schema for tool'), { status: 400 }), DEFAULT_MODEL).kind, 'bad_request');
+  eq(explain(Object.assign(new Error('400 Provider returned error'), { status: 400 })).kind, 'server');
+  eq(explain(Object.assign(new Error('400 model is overloaded, try again later'), { status: 400 })).kind, 'server');
+  eq(explain(Object.assign(new Error('400 invalid schema for tool'), { status: 400 })).kind, 'bad_request');
 });
 
-await test('a 404 on a known model is a busy provider elsewhere, and final on Google', () => {
+await test('a 404 is final, wherever it comes from', () => {
   const err = Object.assign(new Error('not found'), { status: 404 });
-  eq(onOtherServer(() => explain(err, DEFAULT_MODEL)).kind, 'server');
-  eq(explain(err, DEFAULT_MODEL).kind, 'bad_model');
+  eq(onOtherServer(() => explain(err)).kind, 'bad_model');
+  eq(explain(err).kind, 'outdated');
 });
 
 await test('a bad key says exactly what to check', () => {
   const err = Object.assign(new Error('invalid api key'), { status: 401 });
-  const f = explain(err, DEFAULT_MODEL);
-  eq(f.kind, 'invalid_api_key');
-  ok(f.fix.includes('GEMINI_API_KEY') && f.fix.includes('ucode login'), `fix was: ${f.fix}`);
-  ok(onOtherServer(() => explain(err, DEFAULT_MODEL)).fix.includes('UCODE_API_KEY'), 'another server has its own key');
+  ok(onOtherServer(() => explain(err)).fix.includes('UCODE_API_KEY'), 'another server has its own key');
+  eq(explain(err).kind, 'blocked', 'ucode has no key to get wrong: something in between refused it');
 });
 
 await test('an abort is not reported as a failure of the model', () => {
   const err = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
-  eq(explain(err, DEFAULT_MODEL).kind, 'aborted');
+  eq(explain(err).kind, 'aborted');
 });
 
 await test('the daily free cap is recognised, with its reset time, and not waited on', () => {
@@ -1993,13 +1818,13 @@ await test('the daily free cap is recognised, with its reset time, and not waite
       metadata: { headers: { 'X-RateLimit-Limit': '1000', 'X-RateLimit-Reset': String(reset) }, limit_source: 'openrouter_free_tier_daily' },
     },
   });
-  const f = onOtherServer(() => explain(err, DEFAULT_MODEL));
+  const f = onOtherServer(() => explain(err));
   eq(f.kind, 'rate_limit');
   ok(f.detail.daily, 'a daily cap');
   eq(f.detail.resetAt, reset);
   ok(/1000 requests/.test(f.failed) && /resets at/.test(f.fix), `${f.failed} / ${f.fix}`);
   ok(!/openrouter/i.test(`${f.failed} ${f.fix}`), 'no provider name in what the user reads');
-  const busy = explain(Object.assign(new Error('429 Provider returned error'), { status: 429 }), DEFAULT_MODEL);
+  const busy = explain(Object.assign(new Error('429 Provider returned error'), { status: 429 }));
   ok(!busy.detail.daily, 'a busy model is not a daily cap');
 });
 

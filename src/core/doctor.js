@@ -13,28 +13,40 @@ import os from 'node:os';
 import path from 'node:path';
 import { theme, dim, blue } from '../ui/theme.js';
 import { VERSION } from './version.js';
-import { ENV_FILE, BASE_URL, providerKey } from './provider.js';
+import { ENV_FILE, SERVICE, customProvider, explain } from './provider.js';
 import { newer } from './updater.js';
 
 const DEADLINE = 6000;
 const timed = (ms = DEADLINE) => AbortSignal.timeout(ms);
 
 function version(cmd) {
-  const r = spawnSync(cmd, ['--version'], { encoding: 'utf8', shell: process.platform === 'win32', timeout: 5000 });
+  const r = spawnSync(`${cmd} --version`, { encoding: 'utf8', shell: true, timeout: 5000 });
   return r.status === 0 ? String(r.stdout).trim().split('\n')[0] : null;
 }
 
-async function checkKey() {
-  const key = providerKey();
-  if (!key) return { ok: false, name: 'API key', detail: 'not set', fix: `Add GEMINI_API_KEY=... to ${ENV_FILE} (free at aistudio.google.com/apikey)` };
+async function checkService() {
+  const name = 'AI service';
+  if (customProvider()) {
+    try {
+      const r = await fetch(`${process.env.UCODE_BASE_URL.replace(/\/$/, '')}/models`, { headers: { Authorization: `Bearer ${process.env.UCODE_API_KEY || 'none'}` }, signal: timed() });
+      if (r.status === 401 || r.status === 403) return { ok: false, name, detail: 'the server at UCODE_BASE_URL rejected the key', fix: `Check UCODE_API_KEY in ${ENV_FILE}` };
+      return { ok: true, name, detail: 'the server at UCODE_BASE_URL answers' };
+    } catch (err) {
+      return { ok: false, name, detail: 'no answer from UCODE_BASE_URL', fix: `Start that server, or remove UCODE_BASE_URL from ${ENV_FILE} to use ucode's own` };
+    }
+  }
   try {
-    // Listing models checks the key in under a second; a chat request can queue for half a minute.
-    const r = await fetch(`${BASE_URL}/models`, { headers: { Authorization: `Bearer ${key}` }, signal: timed() });
-    if ([400, 401, 403].includes(r.status)) return { ok: false, name: 'API key', detail: 'rejected', fix: 'Check the key for typos, or make a new one' };
-    if (!r.ok) return { ok: false, name: 'API key', detail: `could not check (HTTP ${r.status})`, fix: 'Try again in a minute' };
-    return { ok: true, name: 'API key', detail: 'works' };
+    const r = await fetch(`${SERVICE}/health`, { signal: timed() });
+    const j = await r.json().catch(() => null);
+    if (!r.ok || !j?.ok) {
+      const f = explain(Object.assign(new Error(`HTTP ${r.status}`), { status: r.ok ? 502 : r.status, error: j?.error }));
+      return { ok: false, name, detail: f.failed, fix: f.fix };
+    }
+    if (j.remaining === 0) return { ok: null, name, detail: 'up, but today\'s free requests are used up', fix: `They start again at ${new Date(j.reset_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` };
+    return { ok: true, name, detail: Number.isFinite(j.remaining) ? `up · ${j.remaining} free requests left today, shared by everyone` : 'up' };
   } catch (err) {
-    return { ok: false, name: 'API key', detail: `could not check (${err.name === 'TimeoutError' ? 'no answer' : err.message})`, fix: 'Check your internet connection' };
+    const f = explain(err);
+    return { ok: false, name, detail: err.name === 'TimeoutError' ? 'no answer' : f.failed, fix: f.fix };
   }
 }
 
@@ -97,7 +109,7 @@ function checkTools() {
 export async function runDoctor() {
   const results = [
     ...checkTools(),
-    ...(await Promise.all([checkKey(), checkVercel(), checkBrowser(), checkVersion()])),
+    ...(await Promise.all([checkService(), checkVercel(), checkBrowser(), checkVersion()])),
   ];
   const width = Math.max(...results.map((r) => r.name.length));
   const lines = ['', `  ${blue('ucode doctor')}`];

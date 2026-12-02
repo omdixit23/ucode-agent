@@ -3,27 +3,26 @@
 # ucode
 
 **A free, open-source AI coding agent for your terminal.**<br>
-Builds whole apps in about a minute on Google Gemini's free tier — then opens them and clicks through to check its own work.
+Builds whole apps in about a minute, free and with no key — then opens them and clicks through to check its own work.
 
 [![npm](https://img.shields.io/npm/v/ucode-agent?color=4d8dff&label=npm)](https://www.npmjs.com/package/ucode-agent)
 [![downloads](https://img.shields.io/npm/dm/ucode-agent?color=4d8dff)](https://www.npmjs.com/package/ucode-agent)
-[![tests](https://github.com/sppideey/ucode-agent/actions/workflows/test.yml/badge.svg)](https://github.com/sppideey/ucode-agent/actions/workflows/test.yml)
+[![tests](https://github.com/omdixit23/ucode-agent/actions/workflows/test.yml/badge.svg)](https://github.com/omdixit23/ucode-agent/actions/workflows/test.yml)
 [![license](https://img.shields.io/badge/license-AGPL--3.0-4d8dff)](LICENSE)
 [![node](https://img.shields.io/badge/node-%E2%89%A522-4d8dff)](https://nodejs.org)
-[![stars](https://img.shields.io/github/stars/sppideey/ucode-agent?style=social)](https://github.com/sppideey/ucode-agent/stargazers)
+[![stars](https://img.shields.io/github/stars/omdixit23/ucode-agent?style=social)](https://github.com/omdixit23/ucode-agent/stargazers)
 
-<img src="https://raw.githubusercontent.com/sppideey/ucode-agent/main/.github/ucode-hero.png" alt="ucode in a terminal: a tasks app built in 58 seconds, with the command list popped up over the input box" width="900">
+<img src="https://raw.githubusercontent.com/omdixit23/ucode-agent/main/.github/ucode-hero.png" alt="ucode in a terminal: a tasks app built in 58 seconds, with the command list popped up over the input box" width="900">
 
 </div>
 
 ```bash
 npm i -g ucode-agent     # Node 22 or newer
-ucode login YOUR_KEY     # a free key from aistudio.google.com/apikey
-ucode                    # in any project folder
+ucode                    # in any project folder: no key, no account, no setup
 ```
 
 A coding agent that lives in your terminal, like Claude Code or Codex CLI — but
-free: it runs on Gemini's free tier, or on Ollama with no internet at all. It
+free, with no key to set up, or on Ollama with no internet at all. It
 reads your code, edits it, runs your commands, checks its own work, and keeps
 every conversation on disk. If it helps you, a ⭐ helps other people find it.
 
@@ -43,7 +42,7 @@ every conversation on disk. If it helps you, a ⭐ helps other people find it.
 | **Pops up** | type `/` for a live list of commands; questions, pickers, `/help`, `/stats`, `/mcp` and the rest open over the input box, not in the chat |
 | **Restyles** | itself and your terminal, when you ask: "make ucode orange and my terminal navy" |
 | **Automates** | `ucode -p "task" --json` for scripts and CI; `npm run eval` runs ten real jobs |
-| **Stays free** | Gemini's free tier, paced to its per-minute limit — or Ollama, offline |
+| **Stays free** | no key and no account, paced to the free per-minute limit — or Ollama, offline |
 
 It opens on a quiet screen — the name, the place to type, and the version in the
 corner:
@@ -60,7 +59,7 @@ corner:
   ╭──────────────────────────────────────────────────────────────────────────────╮
   │ Ask anything…                                                                │
   │                                                                              │
-  │  BUILD   Gemini 3.5 Flash-Lite                                            0% │
+  │  BUILD                                                                    0% │
   ╰──────────────────────────────────────────────────────────────────────────────╯
 
    try   build me a landing page for a coffee shop
@@ -68,7 +67,7 @@ corner:
          add a dark mode toggle that remembers the choice
 
 
-                                             made and tested by om dixit · v1.68.2
+                                             made and tested by om dixit · v1.69.0
 ```
 
 A light crosses the wordmark once as it opens, and the three lines under the box
@@ -90,13 +89,13 @@ The dashboard is at http://localhost:3000, and `npm run dev` brings it back up.
 ╭──────────────────────────────────────────────────────────────────────────────────╮
 │ now add a dark mode toggle                                                       │
 │                                                                                  │
-│  BUILD   Gemini 3.5 Flash-Lite                                                4% │
+│  BUILD                                                                        4% │
 ╰──────────────────────────────────────────────────────────────────────────────────╯
 ```
 
 The status sits inside the input box because it describes the thing you are
-typing into. Three facts, no more: the live mode, the answering model, and how
-full the context window is. The percentage turns amber at 75%, which is where
+typing into. Two facts, no more: the live mode, and how full the context window
+is. The percentage turns amber at 75%, which is where
 older turns start being folded into a summary. While a turn is running the
 middle of that row carries the spinner and the way out of it, and hands the
 space straight back when it finishes.
@@ -107,16 +106,6 @@ space straight back when it finishes.
 npm i -g ucode-agent
 ```
 
-Then save your Google key (free at [aistudio.google.com/apikey](https://aistudio.google.com/apikey)):
-
-```bash
-ucode login YOUR_KEY
-```
-
-It is written to `~/.ucode/.env` as `GEMINI_API_KEY`. A `.env` in
-the project you are working on wins over that one, and a real environment
-variable wins over both.
-
 Then, in any project:
 
 ```bash
@@ -125,41 +114,21 @@ ucode
 
 Needs Node 22 or newer.
 
-## The models
+## The AI behind it
 
-Served by Google (aistudio.google.com), with one key.
+There is nothing to set up. ucode sends each request to its own service, which
+answers it; there is no key, no account and no model to choose.
 
-One key, every current Gemini model. Flash-Lite is the default; `/model` (or
-`/models`) shows the rest and switches.
+**Your prompts and code go to an outside AI provider that keeps them and may
+train on them.** Do not use ucode on code you are not free to share. To keep
+everything on your own computer, run it on [a server of your own](#your-own-server).
 
-| Model | Free? | For |
-| --- | --- | --- |
-| **Gemini 3.5 Flash-Lite** ★ | free | the default — fast, reliable with tools, 500 free requests a day |
-| Gemini 3.8 Flash | free | the newest Flash — smarter, about 20 free requests a day |
-| Gemini 3.7 Flash | free | about 20 free requests a day, often busy at peak hours |
-| Gemini 3.6 Flash | free | about 20 free requests a day |
-| Gemini 3.5 Flash | free | smarter, but only about 20 free requests a day |
-| Gemini 3.1 Flash-Lite | free | older and lighter, 500 free requests a day |
-| Gemini 3 Flash Preview | free | older preview, slow to answer |
-| Gemma 4 31B | free | Google's open model — slow (about 30s a step) and sometimes errors |
-| Gemini 3.1 Pro Preview | **paid** | the strongest — needs billing turned on for your key |
-| Gemini Pro (latest) | **paid** | Google's newest Pro — needs billing turned on for your key |
-
-When Google releases a newer one (a 3.9 Flash, say), `/model` finds it on its
-own and lists it — marked new, and paid if it is a Pro. `ucode -m gemini-3.8-flash`
-starts on a model.
-
-Free limits are per model, and they start again at midnight in California
-(12:30 PM in India). When one model has used its free requests for the day,
-ucode says so — with when it comes back — and offers to carry on with
-Flash-Lite, which has its own 500; `/model` marks it USED UP until then. A
-Pro model on a key without billing is said to be not free, rather than retried.
-A per-minute limit is waited out exactly as long as Google says, and the next
-requests are spaced to fit it.
-
-When Google is overloaded and Flash-Lite stops answering, ucode carries on with
-3.5 Flash by itself and goes back to Flash-Lite a few minutes later; the newer
-Flash models and Gemma carry on with Flash-Lite the same way.
+Everyone using ucode shares one free daily allowance. When it runs out, ucode
+says so and when it starts again, and a build that was under way carries on by
+itself then. Every other failure says what happened and what to do, and only the
+ones that asking again can fix are asked again. A reply that is cut off part way
+is never treated as a finished one, so half a file never lands on your disk.
+`ucode doctor` says whether the service is up and how much of today is left.
 
 ## What it does
 
@@ -275,7 +244,14 @@ its own should be able to take it back, whether or not the project has git.
 
 **It notices when it is going round in circles.** The same failing edit, an edit
 that changes nothing, or a build failing on the same errors three times gets a
-firm, specific note; if that does not work, the turn moves to another model.
+firm, specific note, and a firmer one if that does not work.
+
+**Change its mind while it works.** A message you send mid-turn joins the turn at
+its next step instead of waiting for the end. Commands still wait.
+
+**Long output keeps its end.** When a command prints more than fits, the model
+gets both ends of it, where the errors are, and all of it is in
+`.ucode/output` to read or search.
 
 **It never dies at the daily limit.** When the free daily limit runs out mid-build,
 ucode counts down to the reset and carries on by itself.
@@ -286,8 +262,8 @@ sweeping across it, the step count and the time, and each answer ends with
 browser (`UCODE_OPEN=0` turns that off).
 
 **`/stats` and `ucode doctor`.** `/stats` shows the session's time, steps, tokens,
-files and builds. `ucode doctor` (or `/doctor`) checks Node, npm, git, the API
-key and today's free requests left, the browser, the Vercel token and the
+files and builds. `ucode doctor` (or `/doctor`) checks Node, npm, git, the AI
+service and today's free requests left, the browser, the Vercel token and the
 version, with the fix for anything wrong.
 
 **Parallel workers.** When a build splits into parts that touch different files
@@ -315,10 +291,10 @@ check and a screenshot; the only way to find out is to press something.
 
 It also reports console errors, failed requests, content that spills off a
 phone screen, broken images and unlabeled controls, saves screenshots to
-`.ucode/screenshots`, and has Gemini review them the way a designer
+`.ucode/screenshots`, and has the AI review them the way a designer
 would. The model fixes what it finds before calling the app done. Both widths load at once, and the designer review — the slow part — runs
 on the first look at an app in each request and is skipped, not waited on, when
-the vision model is busy. The look after the fixes re-runs only the fast checks:
+the service is busy. The look after the fixes re-runs only the fast checks:
 a few seconds.
 
 **Errors fixed before you see them.** When the model says it is done, ucode
@@ -422,7 +398,6 @@ Everything after the frontmatter is the instruction.
 | | |
 | --- | --- |
 | `/help` | the list |
-| `/model` | show the models and switch — `/models` does the same |
 | `/resume` | pick up an earlier conversation — `/session`, `/sessions` too |
 | `/session delete 2,5` | delete saved conversations by number (or `d d` in the list) |
 | `/new` | save this one and start fresh |
@@ -437,7 +412,6 @@ Everything after the frontmatter is the instruction.
 | `/theme [what]` | change how ucode or your terminal looks — or just ask in words |
 | `/look [url]` | open the running app and report what is on the page |
 | `/deploy [folder]` | put the app online and get its link |
-| `/mic` | say what you want instead of typing it — same as `ctrl+t` |
 | `/stats` | time, steps and tokens this session |
 | `/doctor` | check that everything ucode needs is working |
 | `/skills` | what it knows how to do, and what is loaded |
@@ -454,8 +428,8 @@ Type `/` and the commands pop up over the input box, narrowing as you type:
 `↑ ↓` to choose, `enter` to run, `tab` to fill it in and add more, `esc` to close.
 Commands are not echoed into the chat (only `/deploy` is, since it starts real
 work), so typing one on the start screen leaves you on the start screen. The
-rest opens over the input box too, not in the chat — the model and conversation
-pickers, `/help`, `/stats`, `/doctor`, `/mcp`, `/permissions`, `/skills`,
+rest opens over the input box too, not in the chat — the conversation
+picker, `/help`, `/stats`, `/doctor`, `/mcp`, `/permissions`, `/skills`,
 `/theme`, `/diff` (`↑ ↓` scrolls, `esc` closes) — and every question before a
 command runs: `y`, `n` or `a` (always) then `enter`, or the arrows then
 `enter`. `enter` on its own is no, and anything else you type is sent as a
@@ -471,21 +445,9 @@ message, so a question that pops up mid-sentence is never answered by it.
 ╭──────────────────────────────────────────────────────────────────────────╮
 │ /s                                                                       │
 │                                                                          │
-│  BUILD   Gemini 3.5 Flash-Lite                                        4% │
+│  BUILD                                                                4% │
 ╰──────────────────────────────────────────────────────────────────────────╯
 ```
-
-### Speak instead of typing
-
-Press `ctrl+t` (or click `mic`, or type `/mic`) and say what you want —
-"make me a quiz app about planets". The chip turns red while it listens.
-`enter` stops and sends it; `ctrl+t` stops and puts the words in the box to
-check first; `esc` throws it away. It stops by itself after two minutes.
-
-Gemini writes down what you said, so nothing extra is needed beyond your key.
-Recording uses what the computer already has: Windows' built-in recorder, `sox`
-or `ffmpeg` on macOS (`brew install sox`), `arecord` or `sox` on Linux. If a
-quiet mic is taken for silence, set `UCODE_MIC_QUIET` lower than 800.
 
 ### Change how it looks — and your terminal
 
@@ -564,19 +526,18 @@ Progress goes to stderr. With no `--yes`, anything that would be asked is declin
 `npm run eval` runs ten real jobs this way and checks each one — use it before
 a release (it spends about 30 free requests, and takes about seven minutes).
 
-### Other models
+### Your own server
 
 Any OpenAI-compatible server works, Ollama on your own computer included —
 free and offline:
 
 ```
-UCODE_BASE_URL=http://localhost:11434/v1 UCODE_MODEL=qwen2.5-coder ucode
+UCODE_BASE_URL=http://localhost:11434/v1 UCODE_MODEL=name ucode
 ```
 
 ## How it thinks
 
-- **Thinking levels.** Flash-Lite does not think at all unless asked. ucode
-  asks for a little on every step (it costs nothing on a straightforward
+- **Thinking levels.** ucode asks for a little on every step (it costs nothing on a straightforward
   write), more on the first step of a build, and the most when a fix has
   already failed. `UCODE_THINK=0` turns it off.
 - **A design direction for every build** — a tone, two typefaces and an accent —
@@ -585,12 +546,10 @@ UCODE_BASE_URL=http://localhost:11434/v1 UCODE_MODEL=qwen2.5-coder ucode
   that sends it back to be fixed. `UCODE_DESIGN_CHECK=0` turns the check off.
 - **Learns from its mistakes.** Problems ucode keeps catching are counted in
   `~/.ucode/lessons.json`, and the common ones are warned about before the next build.
-- **Tries a different approach** when the same problem survives a fix, and
-  offers to hand that fix to Gemini 3.5 Flash — only if you say yes, since it
-  has about 20 free requests a day.
+- **Tries a different approach** when the same problem survives a fix.
 - **Changes to existing code** get their own rules: find the code, read only
   what is involved, make the smallest change in the code's own style.
-- **Stays under the free limit.** Requests are spaced to Google's per-minute
+- **Stays under the free limit.** Requests are spaced to the per-minute
   limit instead of being refused and waited out; `/stats` shows how many were sent.
 
 ## Options
@@ -598,7 +557,6 @@ UCODE_BASE_URL=http://localhost:11434/v1 UCODE_MODEL=qwen2.5-coder ucode
 ```
 ucode [options]
 
-  -m, --model <id>   which model to use
   -C, --cwd <dir>    work in another directory
       --plan         start in plan mode
   -p, --print <task> do one task with no keyboard, print the answer, exit
@@ -613,7 +571,7 @@ ucode [options]
 
 | | |
 | --- | --- |
-| `~/.ucode/.env` | `GEMINI_API_KEY`, and `TAVILY_API_KEY` for web search |
+| `~/.ucode/.env` | `TAVILY_API_KEY` for web search, `VERCEL_TOKEN` for `/deploy` |
 | `~/.ucode/settings.json`, `.ucode/settings.json` | permissions, always-allowed commands, hooks |
 | `~/.ucode/mcp.json`, `.ucode/mcp.json` | MCP servers |
 | `.ucode/commands/*.md` | your own slash commands |
@@ -624,11 +582,10 @@ ucode [options]
 | `UCODE.md` | project memory, read every turn |
 | `~/.ucode/UCODE.md` | your own standing instructions, for every project |
 
-Environment overrides: `UCODE_MODEL`, `UCODE_WORKER_MODEL` (a faster model for
-parallel workers), `UCODE_WORKER_STEPS`, `UCODE_MAX_CONTEXT_TOKENS`,
+Environment overrides: `UCODE_WORKER_STEPS`, `UCODE_MAX_CONTEXT_TOKENS`,
 `UCODE_MAX_STEPS`, `UCODE_MAX_TOOL_OUTPUT`, `UCODE_REQUEST_TIMEOUT_MS`,
 `UCODE_STALL_MS` (how long a silent reply is waited on before asking again, 60s),
-`UCODE_BASE_URL`, `UCODE_NO_UPDATE`, `UCODE_THINK=0`, `UCODE_DESIGN_CHECK=0`,
+`UCODE_BASE_URL`, `UCODE_MODEL` and `UCODE_API_KEY` (a server of your own), `UCODE_NO_UPDATE`, `UCODE_THINK=0`, `UCODE_DESIGN_CHECK=0`,
 `UCODE_RPM` (requests a minute before pacing, 0 = off), `UCODE_RIPGREP=0`.
 
 Search uses ripgrep (`rg`) when it is installed — much faster on a big
@@ -672,7 +629,7 @@ instructions.
 ## Development
 
 ```bash
-git clone https://github.com/sppideey/ucode-agent
+git clone https://github.com/omdixit23/ucode-agent
 cd ucode-agent
 npm install
 npm link      # puts `ucode` on PATH, pointing at this checkout

@@ -23,20 +23,15 @@ import { blue, dim, sky } from './src/ui/theme.js';
  * the two and a half seconds ucode used to take before printing anything at
  * all — including for `--version`, which needs none of it.
  */
-const heavy = () => Promise.all([
-  import('./src/core/loop.js'),
-  import('./src/core/provider.js'),
-  import('./src/ui/plain.js'),
-]);
+const heavy = () => import('./src/core/loop.js');
 
 function parseArgs(argv) {
-  const args = { debug: false, model: null, cwd: process.cwd(), help: false, plan: false, version: false };
+  const args = { debug: false, cwd: process.cwd(), help: false, plan: false, version: false };
 
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--debug') args.debug = true;
     else if (a === '--plan') args.plan = true;
-    else if (a === '--model' || a === '-m') args.model = argv[++i];
     else if (a === '--cwd' || a === '-C') args.cwd = path.resolve(argv[++i]);
     else if (a === '--help' || a === '-h') args.help = true;
     else if (a === '--version' || a === '-v') args.version = true;
@@ -49,17 +44,9 @@ function parseArgs(argv) {
 }
 
 async function usage() {
-  const [, { MODELS, modelName, DEFAULT_MODEL, ENV_FILE }] = await heavy();
-  const entries = Object.entries(MODELS);
-  const width = Math.max(...entries.map(([, m]) => m.name.length));
-  const models = entries
-    .map(([id, m]) => `      ${m.name.padEnd(width)}   ${dim(id)}`)
-    .join('\n');
-
   process.stdout.write(
     `\n  ${blue('ucode')} — a terminal coding agent\n\n` +
     '  ucode [options]\n\n' +
-    `    -m, --model <id>   which model to use (default: ${modelName(DEFAULT_MODEL)})\n` +
     '    -C, --cwd <dir>    work in another directory\n' +
     '        --plan         start in plan mode: read and research, change nothing\n' +
     '        --debug        print stack traces when something breaks\n' +
@@ -69,13 +56,10 @@ async function usage() {
     '    -v, --version      print the version\n' +
     '    -h, --help         this message\n' +
     '    doctor             check that everything ucode needs is working\n' +
-    '    login <key>        save your key for every folder on this machine\n' +
     '    mcp add <name> <command> [args...]   connect an MCP server (--url <url> for a remote one)\n' +
     '    mcp list | mcp remove <name>\n\n' +
-    `  ${sky('Other models')}  UCODE_BASE_URL=http://localhost:11434/v1 UCODE_MODEL=<model> ucode  (Ollama, offline)\n\n` +
-    `  ${sky('Models')}\n${models}\n\n` +
-    `  Needs GEMINI_API_KEY in the environment or in ${ENV_FILE}\n` +
-    '  Free keys: https://aistudio.google.com/apikey\n\n'
+    '  No key and no setup needed.\n\n' +
+    `  ${sky('Offline')}  UCODE_BASE_URL=http://localhost:11434/v1 UCODE_MODEL=<name> ucode  (Ollama, or any compatible server)\n\n`
   );
 }
 
@@ -85,9 +69,7 @@ async function main() {
   if (args.help) return usage();
 
   if (process.argv[2] === 'login') {
-    const { saveKey } = await import('./src/core/login.js');
-    process.stdout.write(`${await saveKey(process.argv[3])}
-`);
+    process.stdout.write('  ucode needs no key any more. Just run ucode.\n');
     return;
   }
 
@@ -120,8 +102,6 @@ async function main() {
       process.exitCode = 2;
       return;
     }
-    const [, { setModel }] = await heavy();
-    if (args.model) setModel(args.model);
     const { runHeadless } = await import('./src/core/headless.js');
     const code = await runHeadless({ cwd: args.cwd, prompt, json: args.json, yes: args.yes, plan: args.plan });
     // A one-shot run ends here, whatever handle something left open.
@@ -160,17 +140,7 @@ async function main() {
     }
   }
 
-  const [{ Agent }, { setModel }, { Plain }] = await heavy();
-
-  if (args.model) {
-    try {
-      setModel(args.model);
-    } catch (err) {
-      new Plain({ cwd: args.cwd }).error(err);
-      process.exitCode = 1;
-      return;
-    }
-  }
+  const { Agent } = await heavy();
 
   const agent = new Agent({ cwd: args.cwd, debug: args.debug });
   if (args.plan) agent.ui.mode = 'plan';

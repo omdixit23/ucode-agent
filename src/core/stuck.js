@@ -195,8 +195,7 @@ function adviceFor(hit) {
 /** The note appended to the result that completed a hit. Empty when the result already says it. */
 export function nudge(hit, { switched = false } = {}) {
   const lead = switched
-    ? 'ucode has handed this turn to another model, because the last one kept ' +
-      `${describeHit(hit)} after being told to stop. `
+    ? `You kept ${describeHit(hit)} after being told to stop. `
     : '';
 
   switch (hit.pattern) {

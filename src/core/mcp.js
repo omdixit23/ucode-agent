@@ -70,7 +70,7 @@ const KEEP = new Set(['type', 'description', 'properties', 'required', 'items', 
   'minimum', 'maximum', 'minItems', 'maxItems', 'minLength', 'maxLength', 'title']);
 
 /**
- * An MCP input schema in the subset Gemini accepts. Anything else in a schema
+ * An MCP input schema in the subset every server accepts. Anything else in a schema
  * ($schema, additionalProperties, $ref, formats other than date-time) gets the
  * whole request refused, and one server's odd schema would take every other
  * tool down with it.

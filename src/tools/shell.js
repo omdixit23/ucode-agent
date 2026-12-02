@@ -11,15 +11,47 @@
  */
 
 import { spawn } from 'node:child_process';
-import { openSync, closeSync, readFileSync, mkdirSync, statSync } from 'node:fs';
+import { openSync, closeSync, readFileSync, writeFileSync, rmSync, lstatSync, existsSync, mkdirSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { ToolFailure } from '../core/failure.js';
-import { resolveIn, guard, confirm, approveCommand, result, getRoot, MAX_OUTPUT } from './shared.js';
+import { resolveIn, guard, confirm, approveCommand, result, ends, getRoot, MAX_OUTPUT } from './shared.js';
 
 const DEFAULT_TIMEOUT = 120_000;
 const MAX_TIMEOUT = 600_000;
 const LIVE_LINES = 200;
+
+/** The most of one command's output that is held: the rest is left out of the middle. */
+const MAX_CAPTURE = 2_000_000;
+let saved = 0;
+
+/**
+ * A long output, whole, in a file the model can read or search: opencode's way
+ * (MIT, see THIRD_PARTY_NOTICES.md). Ten files, reused in turn. Returns the
+ * path from the project root, or '' when it could not be written.
+ */
+function saveOutput(text) {
+  try {
+    const name = `.ucode/output/command-${(saved++ % 10) + 1}.log`;
+    const home = path.join(getRoot(), '.ucode');
+    const dir = path.join(home, 'output');
+    // A cloned project can carry a link where a folder should be, and writing
+    // through it would overwrite a file somewhere else on this computer.
+    for (const at of [home, dir]) {
+      if (lstatSync(at, { throwIfNoEntry: false })?.isSymbolicLink()) return '';
+    }
+    mkdirSync(dir, { recursive: true });
+    // What a command printed can hold secrets: kept out of git, and private.
+    const ignore = path.join(dir, '.gitignore');
+    if (!existsSync(ignore)) writeFileSync(ignore, '*\n', { flag: 'wx' });
+    const file = path.join(getRoot(), name);
+    rmSync(file, { force: true });
+    writeFileSync(file, text, { flag: 'wx', mode: 0o600 });
+    return name;
+  } catch {
+    return ''; // a read-only folder: both ends are still shown
+  }
+}
 
 /**
  * Anything that looks like a dev server. These never finish on their own, so
@@ -763,6 +795,7 @@ export async function runCommand({ command, cwd, timeout_ms, background }, { onO
     }
 
     let captured = '';
+    let dropped = false;
     let timedOut = false;
     let done = false;
     let timer = null;
@@ -780,8 +813,12 @@ export async function runCommand({ command, cwd, timeout_ms, background }, { onO
 
     const take = (chunk) => {
       const text = stripAnsi(chunk.toString());
-      // Collect more than will be shown, then trim once at the end.
-      if (captured.length < MAX_OUTPUT * 4) captured += text;
+      captured += text;
+      // Room for the end is made by dropping from the middle, now and then.
+      if (captured.length > MAX_CAPTURE * 2) {
+        captured = ends(captured, MAX_CAPTURE);
+        dropped = true;
+      }
       if (!live || liveCapped) return;
 
       held += text;
@@ -817,7 +854,10 @@ export async function runCommand({ command, cwd, timeout_ms, background }, { onO
       if (live && held.trim() && !liveCapped) live([held.split('\r').pop()]);
       held = '';
 
-      const body = captured.trim() || '(no output)';
+      const whole = captured.trim() || '(no output)';
+      // Under the cap with room for the exit code and the advice below it.
+      const room = MAX_OUTPUT - 2000;
+      const body = whole.length > room ? ends(whole, room, saveOutput(whole), dropped ? 'much more' : 'all') : whole;
       // What survives on screen: nothing when it worked and the user already
       // watched it, the tail when it did not.
       const shown = (failed) => (live && !failed && !liveCapped ? [] : tail(body));

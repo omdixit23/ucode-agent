@@ -51,13 +51,12 @@ export function titleFrom(text) {
   return title[0].toUpperCase() + title.slice(1);
 }
 
-export function newSession(cwd = process.cwd(), model = '') {
+export function newSession(cwd = process.cwd()) {
   const now = new Date().toISOString();
   return {
     id: `${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`,
     title: 'Untitled',
     cwd: path.resolve(cwd),
-    model,
     createdAt: now,
     updatedAt: now,
     usage: { promptTokens: 0, outputTokens: 0, totalTokens: 0, turns: 0 },

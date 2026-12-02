@@ -2,7 +2,7 @@
 /**
  * scope.js — keeping a new app to what was asked for.
  *
- * In the system prompt and the build-app skill alone, Flash-Lite still built
+ * In the system prompt and the build-app skill alone, the model still built
  * "make me a tasks app" as a tasks app plus a pomodoro timer, a kanban board
  * and analytics — twice running — and the extra views were where the builds
  * broke. So the rule also rides on the request itself, the last thing the

@@ -181,7 +181,7 @@ export async function deploy({ folder = '.', name } = {}, { onOutput } = {}) {
     throw new ToolFailure({
       kind: 'secret_in_code', attempted: `deploying ${where.show}`,
       failed: `The code has a secret written into it: ${list}. Once online, anyone could read it.`,
-      fix: 'Move the value to .env.local (e.g. OPENROUTER_API_KEY=...), read it with process.env in a ' +
+      fix: 'Move the value to .env.local (e.g. SERVICE_API_KEY=...), read it with process.env in a ' +
         'server route (Next.js: app/api/.../route.ts), call that route from the page, then deploy again. ' +
         'ucode copies .env.local to Vercel for you.',
     });

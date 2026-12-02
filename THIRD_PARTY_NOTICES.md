@@ -6,8 +6,11 @@ ucode adapts logic from the following open-source project.
 
 Used in `src/tools/fuzzy.js` (the fallback matchers an edit tries when its
 text is not in the file as written), `src/core/window.js` (the anchored
-summary template), and `src/core/provider.js` (the context-overflow and
-transient-error patterns, and tool-name repair).
+summary template), `src/core/provider.js` (the context-overflow and
+transient-error patterns, and tool-name repair), `src/tools/shell.js` (long
+output saved to a file and previewed), `src/ui/screen.js` and `src/core/loop.js`
+(a message sent mid-turn joins it, and the answer to a tool call cut off at the
+length limit).
 
 ```
 MIT License

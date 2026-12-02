@@ -4,13 +4,12 @@ title: "ucode: a free AI coding agent for the terminal"
 authors:
   - family-names: Dixit
     given-names: Om
-repository-code: "https://github.com/sppideey/ucode-agent"
+repository-code: "https://github.com/omdixit23/ucode-agent"
 url: "https://www.npmjs.com/package/ucode-agent"
 license: AGPL-3.0-only
-version: 1.68.2
-date-released: 2026-11-23
+version: 1.69.0
+date-released: 2026-12-01
 keywords:
   - coding agent
   - terminal
-  - gemini
   - large language models

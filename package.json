@@ -1,7 +1,7 @@
 {
   "name": "ucode-agent",
-  "version": "1.68.2",
-  "description": "Free, open-source AI coding agent for your terminal: builds whole apps in about a minute on Google Gemini's free tier, edits real code, checks and fixes its own work.",
+  "version": "1.69.0",
+  "description": "Free, open-source AI coding agent for your terminal: builds whole apps in about a minute with no key and no setup, edits real code, checks and fixes its own work.",
   "type": "module",
   "main": "ucode.js",
   "bin": {
@@ -25,12 +25,12 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/sppideey/ucode-agent.git"
+    "url": "git+https://github.com/omdixit23/ucode-agent.git"
   },
   "bugs": {
-    "url": "https://github.com/sppideey/ucode-agent/issues"
+    "url": "https://github.com/omdixit23/ucode-agent/issues"
   },
-  "homepage": "https://github.com/sppideey/ucode-agent#readme",
+  "homepage": "https://github.com/omdixit23/ucode-agent#readme",
   "engines": {
     "node": ">=22"
   },
@@ -45,9 +45,6 @@
     "terminal",
     "tui",
     "llm",
-    "gemini",
-    "google-gemini",
-    "gemini-api",
     "ollama",
     "mcp",
     "model-context-protocol",

@@ -5,4 +5,4 @@ be kind, be constructive, and assume good faith. Harassment, insults and
 personal attacks are not welcome in issues, discussions or pull requests.
 
 Report a problem privately to the maintainer through
-[GitHub](https://github.com/sppideey). Reports are kept confidential.
+[GitHub](https://github.com/omdixit23). Reports are kept confidential.

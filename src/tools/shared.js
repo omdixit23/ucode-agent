@@ -194,6 +194,18 @@ export function cap(text, limit = MAX_OUTPUT) {
   return `${s.slice(0, limit)}\n... [cut here — ${s.length - limit} more characters]`;
 }
 
+/**
+ * Both ends of a long output: how it started and, the part that matters in a
+ * failed build, how it ended. Cut from the end it lost exactly the errors.
+ */
+export function ends(text, limit, where = '', much = 'all') {
+  const s = String(text ?? '');
+  if (s.length <= limit) return s;
+  const head = Math.floor(limit * 0.3);
+  const tail = limit - head;
+  return `${s.slice(0, head)}\n... [${s.length - limit} characters left out${where ? `; ${much} of it is in ${where}` : ''}]\n${s.slice(-tail)}`;
+}
+
 /** Every tool resolves to this shape: what the model reads, plus a one-liner. */
 export function result(content, summary, limit = MAX_OUTPUT) {
   return { content: cap(content, limit), summary };

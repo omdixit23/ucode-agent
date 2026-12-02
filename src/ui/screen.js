@@ -16,7 +16,7 @@
  *   ╭──────────────────────────────────────────────────╮
  *   │ › what you are typing, growing downward as it     │
  *   │                                                  │
- *   │ ◆ Build · Nemotron 3 Ultra                    4% │
+ *   │ ◆ Build                                       4% │
  *   ╰──────────────────────────────────────────────────╯
  *
  * Both boxes are drawn rather than ruled off, because a box says "this is a
@@ -24,8 +24,7 @@
  *
  * The status sits inside the input box rather than under it: it describes the
  * thing you are typing into, so it belongs within the same border. It carries
- * three facts and no more — which mode is live, which model is answering, and
- * how full the window is. Anything else down there competes with what the user
+ * two facts and no more — which mode is live, and how full the window is. Anything else down there competes with what the user
  * is actually looking at, which is what they just typed.
  *
  * The transcript is a buffer of pre-rendered lines and the whole frame is
@@ -41,7 +40,7 @@ import {
   theme, blue, sky, deep, dim, edge, ADDED, REMOVED, BANNER, BANNER_WIDTH, SPINNER, SELECTED, BOX, CREDIT,
   boxTop, boxBottom, boxRow, visLen, padVis, clip, wrapAnsi,
   shortenPath, asLabel, ensureColour, planLine, bare, narration, narrationMark, groupKind, groupLabel, groupTarget, runLine, planRows, tidyReply, trimAnswer,
-  bannerPaint, RAIL, modeChip, ADD_CHIP, micChip, asNarrationLine } from './theme.js';
+  bannerPaint, RAIL, modeChip, ADD_CHIP, asNarrationLine } from './theme.js';
 import { FRAME_MS, spinnerGlyph, formatDuration, doneLine, workingLine, bannerSweep, SWEEP_MS } from './activity.js';
 import { gitBranch } from '../core/git.js';
 import { renderer, render } from './markdown.js';
@@ -63,9 +62,9 @@ export function isLabel(text) {
 export const isQuietCommand = (text) => /^\/\S/.test(String(text).trim()) && !/^\/deploy\b/i.test(String(text).trim());
 
 export const COMMANDS = [
-  '/help', '/model', '/models', '/session', '/sessions', '/resume',
+  '/help', '/session', '/sessions', '/resume',
   '/new', '/remember', '/skills', '/clear', '/search', '/copy', '/exit',
-  '/stats', '/doctor', '/deploy', '/look', '/undo', '/mic',
+  '/stats', '/doctor', '/deploy', '/look', '/undo',
   '/init', '/diff', '/commit', '/review', '/mcp', '/permissions', '/theme',
 ];
 
@@ -164,7 +163,7 @@ const PLACEHOLDER = 'Ask anything…';
  * short form is for a terminal too narrow to hold the sentence, where a cut
  * one would read as a glitch.
  */
-const WORKING_HINT = 'Working… type to queue your next message';
+const WORKING_HINT = 'Working… type to add to what it is doing';
 const WORKING_HINT_SHORT = 'Working…';
 const WORKING_HINT_NEEDS = WORKING_HINT.length + 8;
 
@@ -204,7 +203,6 @@ export class Screen {
 
     this.status = { busy: false, text: '', frame: 0, since: 0 };
     this.facts = {};
-    this.model = '';
 
     this.waiters = [];
     this.queue = [];
@@ -220,12 +218,6 @@ export class Screen {
     this.plusTo = 0;
     this.attachments = [];
     this.onAttach = null;
-    // The mic button: null when idle, else 'starting' | 'listening' | 'writing'.
-    // Ctrl+T starts and stops it; while it listens, enter stops and sends.
-    this.micFrom = 0;
-    this.micTo = 0;
-    this.listening = null;
-    this.onMic = null;
     this.onInterrupt = null;
     this.onModeChange = null;
     this.spinTimer = null;
@@ -761,16 +753,14 @@ export class Screen {
 
   setFacts(facts) {
     this.facts = { ...this.facts, ...facts };
-    if (facts.model) this.model = facts.model;
     this.render();
   }
 
   /** Same shape as the plain UI's header(), so the loop needs no branch. */
-  header({ cwd, model, used, limit, title: sessionTitle }) {
+  header({ cwd, used, limit, title: sessionTitle }) {
     if (cwd && cwd !== this.facts.cwd) this.facts.branch = gitBranch(cwd);
     this.setFacts({
       cwd,
-      model,
       title: sessionTitle,
       percent: limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0,
     });
@@ -803,8 +793,7 @@ export class Screen {
     // Two spaces of padding, the wordmark, a gap, then the facts column.
     //
     // Only what you cannot work out by looking, and never what the status row
-    // already carries: the model and how full the window is live down there,
-    // next to each other, and a second copy up here would be a second place to
+    // already carries: how full the window is lives down there, and a second copy up here would be a second place to
     // keep in sync for no reader who needed it. What is left is where you are,
     // which branch that is on, which build you are running, and the two keys
     // worth knowing before you have typed anything.
@@ -824,7 +813,7 @@ export class Screen {
       ['dir', value(shortenPath(this.facts.cwd ?? this.cwd, room - 10))],
       branch && ['branch', value(branch)],
       VERSION && ['version', value(this.facts.update ? `${VERSION} → ${this.facts.update} next start` : VERSION)],
-      ['keys', value('/help · ctrl+t mic · ctrl+o file · ctrl+b plan · esc stops')],
+      ['keys', value('/help · ctrl+o file · ctrl+b plan · esc stops')],
     ].filter(Boolean).slice(0, BANNER.length - 1);
 
     while (facts.length < BANNER.length - 1) facts.push(['', '']);
@@ -991,22 +980,17 @@ export class Screen {
   }
 
   /**
-   * Which mode is live, which model is answering, and how full the window is.
-   *
-   * Nothing else earns a place. The provider name was there and was cut: it is
-   * the same on every line of every session, so it was decoration that had to
-   * be read past to reach the two things that do change.
+   * Which mode is live, and how full the window is. Nothing else earns a place.
    *
    * The spinner used to borrow the middle of this row while something ran. It
    * has a row of its own outside the box now, so the only thing that ever
-   * appears between the model and the percentage is a flash — a reply to
+   * appears between the buttons and the percentage is a flash — a reply to
    * something you just pressed, gone a moment later.
    */
   statusRow(width = this.width()) {
     const inner = width - 2;             // the space between the two borders
     const chip = this.modeChip();
-    const mic = micChip(this.listening);
-    const buttons = ` ${chip}  ${ADD_CHIP}  ${mic}`;
+    const left = ` ${chip}  ${ADD_CHIP}`;
 
     // How long the turn has taken, back in the box beside the other two facts
     // about the session. It is not on the live line: that line says what is
@@ -1016,23 +1000,16 @@ export class Screen {
     const since = this.activity?.start ?? this.status.since ?? 0;
     const running = this.busy() && since && now - since >= 1000;
     const right = `${running ? `${dim(formatDuration(now - since))}   ` : ''}${this.percentChip()} `;
-    // On a narrow terminal the model name goes before any button does.
-    const withModel = `${buttons}  ${chalk.white(this.model || '—')}`;
-    const left = visLen(withModel) + visLen(right) < inner ? withModel : buttons;
-
     // Where a click on the bottom row still counts as hitting the mode chip.
     this.chipTo = 2 + visLen(chip);
     this.plusFrom = this.chipTo + 3;                     // after the two spaces
     this.plusTo = this.plusFrom + visLen(ADD_CHIP) - 1;
-    this.micFrom = this.plusTo + 3;
-    this.micTo = this.micFrom + visLen(mic) - 1;
 
     const between = Math.max(1, inner - visLen(left) - visLen(right));
     const files = this.attachments.map((f) => path.basename(f)).join(', ');
     // Room for the three spaces after it and at least one before.
     const room = between - 4;
-    const middle = this.listening === 'listening' ? sky(clip('speak now · enter sends · ctrl+t stops · esc cancels', room))
-      : this.flashText ? dim(clip(this.flashText, room))
+    const middle = this.flashText ? dim(clip(this.flashText, room))
         : files ? sky(clip(`+ ${files}`, room)) : '';
 
     const tail = middle ? `${middle}   ` : '';
@@ -1203,6 +1180,20 @@ export class Screen {
     if (this.queue.length) return Promise.resolve(this.queue.shift());
     if (this.closed) return Promise.resolve(null);
     return new Promise((resolve) => this.waiters.push(resolve));
+  }
+
+  /**
+   * What was typed while the turn ran, for it to take into account now. Stops
+   * at a command, which waits for the turn to end, and leaves a message that
+   * has files with it whole.
+   */
+  takeQueued() {
+    const said = [];
+    while (!this.attachments.length && this.queue.length && !this.queue[0].trim().startsWith('/')) {
+      const text = this.queue.shift();
+      if (text.trim()) said.push(text);
+    }
+    return said;
   }
 
   ask() {
@@ -1587,32 +1578,14 @@ export class Screen {
       if (row !== statusRow) return;
       if (col > g.left + 1 && col <= g.left + this.chipTo) this.toggleMode();
       else if (col >= g.left + this.plusFrom && col <= g.left + this.plusTo) this.onAttach?.();
-      else if (col >= g.left + this.micFrom && col <= g.left + this.micTo) this.onMic?.('toggle');
       return;
     }
-    // The mode chip, "+ file" and mic buttons, at the left of the bottom row.
+    // The mode chip and the "+ file" button, at the left of the bottom row.
     if (row !== this.rows - 1) return;
     if (col >= 2 && col <= this.chipTo) this.toggleMode();
     else if (col >= this.plusFrom && col <= this.plusTo) this.onAttach?.();
-    else if (col >= this.micFrom && col <= this.micTo) this.onMic?.('toggle');
   }
 
-  /** The mic's state, for the chip: null, 'starting', 'listening' or 'writing'. */
-  setListening(state) {
-    this.listening = state;
-    this.render();
-  }
-
-  /** Words from the mic, into the box at the cursor; `send` presses enter for them. */
-  insertText(text, { send = false } = {}) {
-    const before = this.buffer.slice(0, this.cursor);
-    const joined = before && !before.endsWith(' ') ? `${before} ${text}` : before + text;
-    this.buffer = joined + this.buffer.slice(this.cursor);
-    this.cursor = joined.length;
-    // With a popup open, enter would answer it instead of sending the words.
-    if (send && !this.asking && !this.panelOpen && !this.picker) this.onKey('\r');
-    else this.render();
-  }
 
   /** A file chosen with "+ file", to go with the next message. */
   addAttachment(file) {
@@ -1680,12 +1653,6 @@ export class Screen {
       return;
     }
 
-    // While the mic listens, enter means "done, send it" and esc means "never mind".
-    if (this.listening === 'listening') {
-      if (key === '\r' || key === '\n') { this.onMic?.('send'); return; }
-      if (key === ESC || key === '\x03') { this.onMic?.('cancel'); return; }
-    }
-
     switch (key) {
       case '\r':
       case '\n': {
@@ -1736,10 +1703,6 @@ export class Screen {
 
       case '\x0f':  // ctrl+o — the "+ file" button, for terminals that send no clicks
         this.onAttach?.();
-        return;
-
-      case '\x14':  // ctrl+t — the mic button: start listening, or stop and put the words in the box
-        this.onMic?.('toggle');
         return;
 
       case '\x15':  // ctrl+u — clear the line; on an empty line, the attached files

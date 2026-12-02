@@ -3,7 +3,6 @@ import chalk from 'chalk';
 import { Screen, isQuietCommand } from '../../src/ui/screen.js';
 import { bare, visLen } from '../../src/ui/theme.js';
 import { Agent, WANTS_LOOK } from '../../src/core/loop.js';
-import { MODELS, DEFAULT_MODEL, discoverModels } from '../../src/core/provider.js';
 
 const ESC = '\x1b';
 
@@ -208,15 +207,15 @@ export default async function ({ test, section, ok, eq }) {
     type(screen, '/stats');
     screen.onKey('\r');
     eq(await sent, '/stats', 'it still runs');
-    screen.note('now using Gemini 3.8 Flash');
+    screen.note('nothing to undo');
     ok(screen.welcoming(), 'nothing was added to the chat, so the start screen stays');
-    eq(screen.flashText, 'now using Gemini 3.8 Flash', 'a note shows in the status row instead');
+    eq(screen.flashText, 'nothing to undo', 'a note shows in the status row instead');
     sent = screen.nextLine();
     type(screen, '/deploy');
     screen.onKey('\r');
     await sent;
     ok(!screen.welcoming() && bare(screen.lines.join('\n')).includes('/deploy'), '/deploy starts real work, so it shows');
-    ok(isQuietCommand('/model') && !isQuietCommand('/deploy all') && !isQuietCommand('make it /blue'));
+    ok(isQuietCommand('/stats') && !isQuietCommand('/deploy all') && !isQuietCommand('make it /blue'));
   });
 
   await test('asking about ucode\'s own look, in any spelling, offers the look tools', () => {
@@ -237,27 +236,6 @@ export default async function ({ test, section, ok, eq }) {
       'make a CLI that greets yourself',
     ]) {
       ok(!WANTS_LOOK.test(said), said);
-    }
-  });
-
-  await test('the latest Gemini models are listed, Flash-Lite stays the default, Pro is marked paid', async () => {
-    eq(DEFAULT_MODEL, 'gemini-3.5-flash-lite');
-    for (const id of ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash', 'gemma-4-31b-it']) ok(MODELS[id] && !MODELS[id].paid, id);
-    ok(MODELS['gemini-3.1-pro-preview'].paid && MODELS['gemini-pro-latest'].paid, 'Pro is paid');
-    eq(MODELS['gemma-4-31b-it'].thinks, false, 'Gemma refuses thinking levels, so it is never sent one');
-    const was = process.env.GEMINI_API_KEY;
-    process.env.GEMINI_API_KEY = was || 'test-key';
-    try {
-      const listed = ['gemini-3.9-flash', 'gemini-4-pro-preview', 'gemini-2.5-flash', 'gemini-3.9-flash-tts', 'gemini-3.8-flash']
-        .map((name) => ({ name: `models/${name}`, displayName: name, supportedGenerationMethods: ['generateContent'] }));
-      const added = await discoverModels({ again: true, fetchImpl: async () => ({ ok: true, json: async () => ({ models: listed }) }) });
-      eq(added.sort(), ['gemini-3.9-flash', 'gemini-4-pro-preview'], 'only newer chat models: not retired ones, not voice ones');
-      ok(!MODELS['gemini-3.9-flash'].paid && MODELS['gemini-4-pro-preview'].paid);
-      eq(await discoverModels({ again: true, fetchImpl: async () => { throw new Error('offline'); } }), [], 'offline changes nothing');
-    } finally {
-      delete MODELS['gemini-3.9-flash'];
-      delete MODELS['gemini-4-pro-preview'];
-      if (was === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = was;
     }
   });
 

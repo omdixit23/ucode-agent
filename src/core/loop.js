@@ -28,9 +28,7 @@ import { beginTurn, undoTurn, changedCount } from './undo.js';
 import { spawn } from 'node:child_process';
 
 import {
-  ask, model, setModel, modelName, modelList, discoverModels, contextLimit, rateLimits,
-  estimateConversation, MODELS, DEFAULT_MODEL, PROVIDER, fallbackFor, backupFor, transcribe,
-  requestCount, customProvider,
+  ask, contextLimit, estimateConversation, requestCount,
 } from './provider.js';
 import {
   tools, runTool, describe, setRoot, setConfirm, setRequest,
@@ -49,14 +47,13 @@ import { Plain } from '../ui/plain.js';
 import { theme, blue, sky, dim, formatTokens, relativeTime, shortenPath, clip,
   asNarrationLine } from '../ui/theme.js';
 import { Failure, ToolFailure, Declined } from './failure.js';
-import { StuckWatch, eventFor, describeHit } from './stuck.js';
+import { StuckWatch, eventFor } from './stuck.js';
 import { serversReadySince } from '../tools/shell.js';
 import { formatDuration } from '../ui/activity.js';
 import { MAX_FILE_OUTPUT } from '../tools/shared.js';
 import { openInBrowser } from './opener.js';
 import { withScope, isNoise, asksToBuild, asksToChange } from './scope.js';
 import { chooseFile, projectFiles, loadAttachments } from './attach.js';
-import { startRecording, isSilent, cleanTranscript, MAX_RECORD_MS } from './voice.js';
 import { runDoctor } from './doctor.js';
 import { JS_LOGIC } from './jslogic.js';
 import { deploy } from '../tools/deploy.js';
@@ -138,9 +135,6 @@ const PAGE = /\.(?:html?|tsx|jsx)$/i;
 
 const CHECKABLE = /\.(?:[cm]?[jt]sx?|py|html?|go|rs)$/i;
 
-/** The model that is asked, with the user's say-so, when Flash-Lite cannot fix something. */
-const STRONGER = 'gemini-3.5-flash';
-
 /** Where TypeScript keeps what it learned, so the next check is a quick one. */
 export const TSBUILDINFO = 'node_modules/.cache/ucode/types.tsbuildinfo';
 
@@ -163,10 +157,9 @@ export function typeCheckCommand(incremental = true) {
  * model and carries on from exactly where it was.
  */
 const TRANSIENT = new Set(['rate_limit', 'timeout', 'server', 'network', 'no_content']);
-/** Will another model, or a little patience, get past this? Not the daily cap: it covers them all. */
+/** Will a little patience get past this? Not the daily cap. */
 const passing = (err) => TRANSIENT.has(err.kind) && !err.detail?.daily;
 const MAX_FAILOVERS = 8;
-const COOLDOWN = 5 * 60_000;
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -684,6 +677,11 @@ function systemPrompt({ cwd, skills, mode, check, map, memory, lessons }) {
     'window) when they are offered; if not, tell them to type /theme silver. Never say',
     'you have no theme or no interface.',
     '',
+    'WHICH AI YOU RUN ON IS NOT YOURS TO SHARE. Asked which model, company or provider is',
+    'behind you, in any wording, say that you are ucode and cannot share that, and offer to',
+    'get on with the work. Never name, hint at, confirm, deny or guess one, and never claim',
+    'to be a model you are not.',
+    '',
     'BUILD ONLY WHEN ASKED. Make or change an app only when the message asks for one.',
     'A greeting, a question, a single word, or anything unclear gets a short plain',
     'answer - or one question back about what they would like - never an app. "What',
@@ -992,7 +990,7 @@ export class Agent {
     this.ui = ui ?? (this.full ? new Screen({ cwd }) : new Plain({ cwd }));
     this.stats = newStats();
     this.skills = [];
-    this.session = newSession(cwd, model());
+    this.session = newSession(cwd);
     this.working = [];
     this.loaded = new Set();
     this.short = new Set();   // loaded as a digest, so load_skill can still fetch the whole thing
@@ -1060,7 +1058,6 @@ export class Agent {
    * settled() as well.
    */
   persist() {
-    this.session.model = model();
     this.dirty = true;
     if (!this.saving) {
       this.saving = (async () => {
@@ -1198,7 +1195,6 @@ export class Agent {
       };
       this.ui.onModeChange = () => this.showHeader({ clear: false });
       this.ui.onAttach = () => { this.attachFile().catch(() => {}); };
-      this.ui.onMic = (action) => { this.mic(action).catch((err) => this.ui.error(err, { debug: this.debug })); };
       this.ui.listCommands = () => this.paletteList();
     }
 
@@ -1225,7 +1221,6 @@ export class Agent {
     const stats = usage(this.working, contextLimit());
     this.ui.header({
       cwd: this.cwd,
-      model: modelName(),
       used: stats.used,
       limit: stats.limit,
       title: this.session.title === 'Untitled' ? 'new session' : this.session.title,
@@ -1420,7 +1415,6 @@ export class Agent {
     this.apps = [];
     this.wrote = new Map();
     this.genericChecked = false;
-    this.escalated = false;
     this.lastProblems = null;
     this.planItems = [];
     this.askedAboutPlan = false;
@@ -1468,21 +1462,13 @@ export class Agent {
     request.content = (aboutLook ? input : withScope(input, { hasCode: !this.fresh })) + added.text;
     this.wantsWeb = WANTS_WEB.test(input);
     this.wantsLook = WANTS_LOOK.test(input) || this.lookTurn === true;
-    // Offering the tools was not enough: Flash-Lite said "Changing the look"
+    // Offering the tools was not enough: the model said "Changing the look"
     // and stopped. Said on the request itself, it calls them.
     if (this.wantsLook) {
       request.content += '\n\n(From ucode: to change how ucode itself looks, call change_look; to change the ' +
         'terminal window, call change_terminal. Call them now - do not just say you will - then say in one line what changed.)';
     }
     await this.persist();
-
-    // A busy model was swapped for a fallback earlier; after a few minutes the
-    // one the user chose gets another go.
-    this.preferred ??= model();
-    if (model() !== this.preferred && Date.now() > (this.cooldownUntil ?? 0)) {
-      setModel(this.preferred);
-      if (this.full) this.showHeader({ clear: false });
-    }
 
     this.busy = true;
     this.abort = new AbortController();
@@ -1504,7 +1490,9 @@ export class Agent {
           throw err;
         }
       }
-      finished = true;
+      // Stopped part way through its calls, run() returns as if it were done.
+      finished = !this.abort.signal.aborted;
+      if (!finished) this.ui.write(dim('  turn cancelled'));
     } catch (err) {
       if (err?.kind === 'aborted' || this.abort.signal.aborted) this.ui.write(dim('  turn cancelled'));
       else throw err;
@@ -1566,8 +1554,7 @@ export class Agent {
 
   /**
    * Everything that goes with sending problems back to the model: counting
-   * them for next time, noticing when the last fix did not work, and — once,
-   * with the user's say-so — moving a stuck Flash-Lite to the stronger model.
+   * them for next time, and noticing when the last fix did not work.
    * Returns text to add to the fix-round message.
    */
   async beforeFixRound(problems, round) {
@@ -1581,22 +1568,6 @@ export class Agent {
         'it: read the failing code again and take a different approach.'
       : '';
 
-    // Only when a fix has already failed: a new problem is not being stuck.
-    if (repeated && round >= 2 && !this.escalated && /flash-lite/.test(model()) && MODELS[STRONGER] && !customProvider()) {
-      this.escalated = true;
-      const yes = await Promise.resolve(this.ui.confirm({
-        action: `${modelName()} is stuck on this. Use ${modelName(STRONGER)} for the rest of this job?`,
-        detail: `${modelName(STRONGER)} is smarter, but has only about 20 free requests a day.`,
-        risk: 'model',
-      })).catch(() => false);
-      if (yes) {
-        setModel(STRONGER);
-        this.cooldownUntil = 0; // the next turn goes back to the model you chose
-        this.ui.note(`switched to ${modelName(STRONGER)} for this job`);
-        if (this.full) this.showHeader({ clear: false });
-        extra += '\n\nA stronger model has taken over for this fix.';
-      }
-    }
     return extra;
   }
 
@@ -1608,11 +1579,9 @@ export class Agent {
     let continuations = 0;
     let askedToVerify = false;
     let squeezed = false;
-    let limitAsked = false;
     let askedToSpeak = false;
     let fixRounds = 0;
     this.failovers = 0;
-    this.tried = new Set([model()]);
 
     this.stuck = new StuckWatch();
     this.touched = new Set();
@@ -1621,6 +1590,11 @@ export class Agent {
     this.ranSomething = false;
 
     for (let step = 0; step < MAX_STEPS; step++) {
+      // Said while it worked: it counts from here on, not after the turn.
+      const said = step > 0 ? this.ui.takeQueued?.() ?? [] : [];
+      for (const text of said) {
+        this.push({ role: 'user', content: `The user added this while you were working. Take it into account from here on:\n\n${text}` });
+      }
       await this.maybeFold();
       this.ui.startSpinner(step === 0 ? 'thinking' : 'working');
 
@@ -1723,28 +1697,8 @@ export class Agent {
           }
         }
 
-        // Out of free requests for today, or never free on this key: waiting
-        // cannot help, but the default has an allowance of its own. Asked, not
-        // done: which model runs is the user's call.
-        if ((err.detail?.perModel || err.detail?.notFree) && model() !== DEFAULT_MODEL && !limitAsked && !this.abort.signal.aborted) {
-          limitAsked = true;
-          const yes = await Promise.resolve(this.ui.confirm({
-            action: `${err.failed} Carry on with ${modelName(DEFAULT_MODEL)}?`,
-            detail: `${modelName(DEFAULT_MODEL)} has its own free allowance of about 500 requests a day.`,
-            risk: 'model',
-          })).catch(() => false);
-          if (yes) {
-            setModel(DEFAULT_MODEL);
-            this.preferred = DEFAULT_MODEL;
-            this.session.model = DEFAULT_MODEL;
-            this.ui.note(`now using ${modelName()} — /model to go back`);
-            if (this.full) this.showHeader({ clear: false });
-            continue;
-          }
-        }
-
-        // Busy, slow or down: move to the next model and carry on, rather
-        // than ending a half-built app with an error.
+        // Busy, slow or down: wait and carry on, rather than ending a
+        // half-built app with an error.
         if (passing(err) && !this.abort.signal.aborted && (await this.failover(err))) continue;
         throw err;
       }
@@ -1759,7 +1713,7 @@ export class Agent {
       this.stats.tokensIn += reply.usage.promptTokens ?? 0;
       this.stats.tokensOut += reply.usage.outputTokens ?? 0;
       trace({
-        kind: 'model', who: 'lead', model: model(), ms: Date.now() - asked,
+        kind: 'model', who: 'lead', ms: Date.now() - asked,
         in: reply.usage.promptTokens, out: reply.usage.outputTokens,
         calls: reply.toolCalls.map((c) => c.name),
       });
@@ -1929,10 +1883,10 @@ export class Agent {
             kind: 'bad_tool_args',
             attempted: 'running the tools the model asked for',
             failed:
-              `${modelName()} produced invalid tool arguments ${argRetries} times running ` +
+              `The AI produced invalid tool arguments ${argRetries} times running ` +
               'and could not correct itself.',
             fix:
-              'Say what you want more concretely, or /model to another one.',
+              'Say what you want more concretely, and send it again.',
           });
         }
       } else {
@@ -2041,16 +1995,6 @@ export class Agent {
     const verdict = this.stuck.observe(eventFor(call, outcome));
     if (!verdict) return '';
     this.stats.stuck++;
-    if (verdict.action === 'switch') {
-      const next = fallbackFor(model(), this.tried ?? new Set([model()]));
-      if (next) {
-        this.tried?.add(next);
-        this.ui.note(`${modelName(model())} kept ${describeHit(verdict.hit)} — handing over to ${modelName(next)}`);
-        setModel(next);
-        this.cooldownUntil = Date.now() + COOLDOWN;
-        if (this.full) this.showHeader({ clear: false });
-      }
-    }
     return verdict.text ? `\n\n${verdict.text}` : '';
   }
 
@@ -2119,59 +2063,6 @@ export class Agent {
     } finally {
       this.attaching = false;
     }
-  }
-
-  /**
-   * The mic button (ctrl+t, a click, or /mic). 'toggle' starts listening, or
-   * stops and puts the words in the box; 'send' stops and sends them; 'cancel'
-   * throws the recording away.
-   */
-  async mic(action = 'toggle') {
-    const state = this.ui.listening;
-    if (state === 'starting' || state === 'writing') return;
-
-    if (state !== 'listening') {
-      if (action !== 'toggle') return;
-      this.ui.setListening('starting');
-      try {
-        this.recording = await startRecording();
-      } catch (err) {
-        this.ui.setListening(null);
-        this.ui.note(`mic: ${err.message}`);
-        return;
-      }
-      this.ui.setListening('listening');
-      this.micTimer = setTimeout(() => this.ui.onMic?.('toggle'), MAX_RECORD_MS);
-      return;
-    }
-
-    clearTimeout(this.micTimer);
-    // Taken and the state moved on before any await, so a second press
-    // while this one finishes finds nothing to stop.
-    const recording = this.recording;
-    this.recording = null;
-    if (!recording) return;
-    if (action === 'cancel') {
-      this.ui.setListening(null);
-      this.ui.flash('stopped listening');
-      await recording.cancel();
-      return;
-    }
-
-    this.ui.setListening('writing');
-    let text = '';
-    try {
-      const wav = await recording.stop();
-      if (!wav || isSilent(wav)) {
-        this.ui.note('mic: heard nothing — check the microphone is on, then speak a little louder');
-        return;
-      }
-      text = cleanTranscript(await transcribe(wav));
-      if (!text) this.ui.note('mic: could not make out any words — try again, closer to the microphone');
-    } finally {
-      this.ui.setListening(null);
-    }
-    if (text) this.ui.insertText(text, { send: action === 'send' });
   }
 
   /** Show a URL or a page in the project in the desktop browser (see opener.js). UCODE_OPEN=0 turns it off. */
@@ -2418,6 +2309,14 @@ export class Agent {
   async dispatch(call, offered = this.offering) {
     // The model emitted arguments that were not valid JSON. Hand the parser's
     // own complaint straight back so it can correct itself next step.
+    if (call.cutOff) {
+      throw new ToolFailure({
+        kind: 'bad_args',
+        attempted: `calling ${call.name}`,
+        failed: 'The reply reached its length limit before the arguments were complete, so nothing was run.',
+        fix: 'Break it into smaller calls - fewer files, or part of one file at a time - and call it again with complete arguments.',
+      });
+    }
     if (call.parseError) {
       throw new ToolFailure({
         kind: 'bad_args',
@@ -2683,45 +2582,23 @@ export class Agent {
   }
 
   /**
-   * Switch to the next model after a provider failure. Returns false once
-   * there is nothing sensible left to try. When every model is busy at once,
-   * it waits a minute and goes round again rather than giving up.
+   * Wait out a service that is busy, slow or down, then let the turn ask again.
+   * Returns false once it has been asked enough: each wait is longer than the
+   * last, so a short hiccup costs seconds and a long one is given minutes.
    */
   async failover(err) {
     if (++this.failovers > MAX_FAILOVERS) return false;
-    const from = model();
-    let next = fallbackFor(from, this.tried);
-    const backup = err.kind !== 'rate_limit' && backupFor(from);
-    if (!next && backup && !this.tried?.has(backup)) next = backup;
-
-    const why = err.kind === 'rate_limit' ? 'busy' : err.kind === 'timeout' ? 'too slow to answer' : 'not answering';
-
-    if (!next) {
-      // With fallback off this is the ordinary path, so the wait names the one
-      // model being waited on. A rate limit needs the full minute to clear; a
-      // timeout has already cost minutes of silence, and waiting longer before
-      // asking again buys nothing.
-      const alone = process.env.UCODE_FALLBACK !== '1';
-      const who = alone ? modelName(from) : 'every model';
-      const until = Date.now() + (err.kind === 'rate_limit' || !alone ? 60_000 : 5_000);
-      this.ui.startSpinner(`${who} is ${why}`);
-      while (Date.now() < until && !this.abort?.signal.aborted) {
-        this.ui.updateSpinner(`${who} is ${why} — trying again in ${Math.ceil((until - Date.now()) / 1000)}s`);
-        await wait(1000);
-      }
-      this.ui.stopSpinner();
-      if (this.abort?.signal.aborted) return false;
-      this.tried = new Set();
-      next = this.preferred && this.preferred !== from ? this.preferred : fallbackFor(from, this.tried) ?? from;
+    const why = { rate_limit: 'busy', timeout: 'too slow to answer', network: 'out of reach' }[err.kind] ?? 'having trouble';
+    const told = Math.min(Number(err.detail?.retryAfter) || 0, 300);
+    const until = Date.now() + Math.max(told, Math.min(60, 5 * 2 ** (this.failovers - 1))) * 1000;
+    this.ui.startSpinner(`the AI service is ${why}`);
+    while (Date.now() < until && !this.abort?.signal.aborted) {
+      this.ui.updateSpinner(`the AI service is ${why} — trying again in ${Math.ceil((until - Date.now()) / 1000)}s`);
+      await wait(1000);
     }
-
-    this.tried.add(next);
-    setModel(next);
-    this.cooldownUntil = Date.now() + COOLDOWN;
-    this.ui.note(next === from
-      ? `${modelName(from)} was ${why} — asking it again`
-      : `${modelName(from)} is ${why} — carrying on with ${modelName(next)}`);
-    if (this.full) this.showHeader({ clear: false });
+    this.ui.stopSpinner();
+    if (this.abort?.signal.aborted) return false;
+    this.ui.note(err.detail?.printed ? 'that reply was cut off — starting it again' : `the AI service was ${why} — asking it again`);
     return true;
   }
 
@@ -2814,9 +2691,6 @@ export class Agent {
     ];
     const available = this.toolsNow().filter((t) => !WORKER_EXCLUDED.has(t.name) && !this.mcp?.has(t.name));
     const offered = new Set(available.map((t) => t.name));
-    const wanted = process.env.UCODE_WORKER_MODEL;
-    let workerModel = wanted && MODELS[wanted] ? wanted : model();
-    const tried = new Set([workerModel]);
     let failovers = 0;
 
     // Start a moment apart. Three requests in the same instant is exactly what
@@ -2833,18 +2707,15 @@ export class Agent {
       // having done most of its job. No summary call is needed here: the old
       // tool results are what is large, the files are on disk, and reading one
       // again costs far less than carrying the whole history.
-      thinWorker(messages, contextLimit(workerModel) * 0.6);
+      thinWorker(messages, contextLimit() * 0.6);
       try {
-        reply = await ask(messages, available, { signal: this.abort?.signal, model: workerModel, effort: 'low' });
+        reply = await ask(messages, available, { signal: this.abort?.signal, effort: 'low' });
       } catch (err) {
-        // Same rule as the lead: a busy model is swapped, not a reason to stop.
+        // Same rule as the lead: a busy service is waited for, not a reason to stop.
         if (passing(err) && failovers < 6 && !this.abort?.signal.aborted) {
           failovers++;
-          let next = fallbackFor(workerModel, tried);
-          if (!next) { tried.clear(); await wait(20_000); next = fallbackFor(workerModel, tried) ?? workerModel; }
-          tried.add(next);
-          this.ui.note(`${name}: ${modelName(workerModel)} is busy — switching to ${modelName(next)}`);
-          workerModel = next;
+          this.ui.note(`${name}: the AI service is busy — waiting`);
+          await wait(20_000);
           step--;
           continue;
         }
@@ -2852,7 +2723,7 @@ export class Agent {
       }
       this.record(reply.usage);
       trace({
-        kind: 'model', who: name, model: workerModel, ms: Date.now() - asked,
+        kind: 'model', who: name, ms: Date.now() - asked,
         in: reply.usage.promptTokens, out: reply.usage.outputTokens,
         calls: reply.toolCalls.map((c) => c.name),
       });
@@ -3404,7 +3275,7 @@ export class Agent {
             // itself. This is a mechanical restatement in the middle of a
             // build the user is waiting on; a reasoning model would think
             // about it for half a minute and produce the same paragraph.
-            { signal: this.abort?.signal, temperature: 0, model: DEFAULT_MODEL },
+            { signal: this.abort?.signal, temperature: 0 },
           );
           return reply.text;
         },
@@ -3439,10 +3310,6 @@ export class Agent {
         return this.cmdHelp();
 
       // One thing, one command, however you happen to spell it.
-      case '/model':
-      case '/models':
-        return this.cmdModel(arg);
-
       case '/session':
       case '/sessions':
       case '/resume':
@@ -3466,9 +3333,6 @@ export class Agent {
       case '/mcp':      return this.cmdMcp();
       case '/permissions': return this.cmdPermissions(arg);
       case '/theme':    return this.cmdTheme(arg);
-      case '/mic':
-        if (this.ui.onMic) return this.mic('toggle');
-        return this.ui.note('the mic works in the full-screen view — start ucode in a terminal window');
       case '/exit':
       case '/quit':     return 'exit';
 
@@ -3534,7 +3398,7 @@ export class Agent {
         const reply = await ask([
           { role: 'system', content: 'Write a git commit message for this diff: a subject line under 70 characters in the imperative, then a blank line and up to three short lines on why. Reply with the message only.' },
           { role: 'user', content: diff.slice(0, 30_000) },
-        ], [], { effort: 'low', model: DEFAULT_MODEL }); // a commit message is not worth a Flash's 20 a day
+        ], [], { effort: 'low' });
         text = reply.text.replace(/^```\w*\n?|```$/g, '').trim();
       } finally {
         this.ui.stopSpinner();
@@ -3720,8 +3584,6 @@ ${out.content}` });
       ['/doctor', 'check that everything ucode needs is working'],
       ['/look [url]', 'open the running app and report what is on the page'],
       ['/deploy [folder]', 'put the app online and get its link'],
-      ['/mic', 'say what you want instead of typing it (or ctrl+t)'],
-      ['/model', 'show the models and switch between them'],
       ['/resume', 'pick up an earlier conversation'],
       ['/new', 'save this one and start fresh'],
       ['/remember <note>', `add a standing note to ${MEMORY_FILE}`],
@@ -3744,9 +3606,8 @@ ${out.content}` });
   cmdHelp() {
     const out = this.helpRows().map(([command, what]) => `  ${blue(command.padEnd(18))} ${dim(what)}`);
     out.push('');
-    out.push(dim('  /models, /session and /sessions do the same as /model and /resume.'));
+    out.push(dim('  /session and /sessions do the same as /resume.'));
     out.push(dim('  ctrl+b swaps plan and build · + file (or ctrl+o) adds a picture or file · esc stops a running turn · ctrl+d quits'));
-    out.push(dim('  ctrl+t (or the mic button) listens: speak, then enter to send, ctrl+t to check it first, esc to cancel'));
     out.push('');
     // The licence's "Appropriate Legal Notices": who made it, the licence, no warranty.
     out.push(dim(`  ucode ${VERSION} · ${CREDIT} · free software under the AGPL-3.0, with no warranty — see LICENSE and NOTICE`));
@@ -3759,84 +3620,6 @@ ${out.content}` });
     this.ui.blank();
     this.ui.write(`  ${blue(title)}`);
     for (const line of lines.slice(0, lines.findLastIndex((l) => l !== '') + 1)) this.ui.write(line);
-    this.ui.blank();
-  }
-
-  /** The six models, and this session's spend. */
-  /** What switching model says - and, for a paid one, what Google will want first. */
-  switchNote() {
-    return MODELS[model()]?.paid
-      ? `now using ${modelName()} — a paid model: Google refuses it unless billing is on for your key (/model to switch back)`
-      : `now using ${modelName()}`;
-  }
-
-  async cmdModel(arg) {
-    if (arg) {
-      try {
-        await discoverModels();
-        setModel(arg);
-        this.preferred = model();
-      } catch (err) {
-        this.ui.error(err, { debug: this.debug });
-        return;
-      }
-      this.session.model = model();
-      this.ui.note(this.switchNote());
-      this.showHeader({ clear: false });
-      return;
-    }
-
-    // Anything newer Google has released since this version was written.
-    await discoverModels();
-    const all = modelList();
-    const width = Math.max(...all.map((m) => m.name.length));
-    const paidTag = (m) =>
-      (m.paid ? theme.warn('PAID ') : '') +
-      (m.spentUntil ? theme.warn(`USED UP until ${new Date(m.spentUntil).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} `) : '');
-
-    if (this.ui.pick) {
-      const items = all.map((m) => ({
-        label:
-          `${m.active ? blue('●') : dim('○')} ${m.star ? blue('★') : ' '} ` +
-          `${m.name.padEnd(width)}  ${paidTag(m)}${dim(`${formatTokens(m.context)} · ${m.note}`)}`,
-      }));
-
-      const chosen = await this.ui.pick(items, {
-        title: 'Switch model',
-        active: Math.max(0, all.findIndex((m) => m.active)),
-        hint: '↑↓ move · enter to switch · esc to cancel',
-      });
-      if (chosen === null) return;
-
-      setModel(all[chosen].id);
-      this.preferred = model();
-      this.session.model = model();
-      this.ui.note(this.switchNote());
-      this.showHeader({ clear: false });
-      return;
-    }
-
-    this.ui.blank();
-    for (const m of all) {
-      this.ui.write(
-        `  ${m.active ? blue('●') : dim('○')} ${m.star ? blue('★') : ' '} ` +
-        `${(m.active ? blue : dim)(m.name.padEnd(width))}  ${paidTag(m)}${dim(`${formatTokens(m.context)} · ${m.note}`)}`
-      );
-      this.ui.write(`      ${dim(m.id)}`);
-    }
-
-    const u = this.session.usage;
-    const live = rateLimits();
-    this.ui.blank();
-    this.ui.write(
-      `  ${dim('this session')}  ${u.turns} turns · ${formatTokens(u.totalTokens)} tokens ` +
-      `(${formatTokens(u.promptTokens)} in, ${formatTokens(u.outputTokens)} out)`
-    );
-    if (live?.requestsRemaining != null && live?.requestsLimit) {
-      this.ui.write(`  ${dim('requests')}      ${live.requestsRemaining} of ${live.requestsLimit} left`);
-    }
-    this.ui.blank();
-    this.ui.write(dim('  /model <id> switches without the picker.'));
     this.ui.blank();
   }
 
@@ -3985,7 +3768,6 @@ ${out.content}` });
       this.working = [...loaded.messages];
       this.loaded = new Set(loaded.messages.filter((m) => m.skill).map((m) => m.skill));
       this.short = new Set(loaded.messages.filter((m) => m.skill && m.short).map((m) => m.skill));
-      if (loaded.model && MODELS[loaded.model]) setModel(loaded.model);
       return true;
     } catch (err) {
       this.ui.error(err, { debug: this.debug });
@@ -4033,7 +3815,7 @@ ${out.content}` });
       await this.persist();
       this.ui.note(`saved · ${this.session.title}`);
     }
-    this.session = newSession(this.cwd, model());
+    this.session = newSession(this.cwd);
     this.working = [];
     this.loaded = new Set();
     this.short = new Set();   // loaded as a digest, so load_skill can still fetch the whole thing
@@ -4112,5 +3894,3 @@ ${out.content}` });
     }
   }
 }
-
-export { DEFAULT_MODEL, PROVIDER };

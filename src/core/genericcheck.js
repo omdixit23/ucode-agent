@@ -4,7 +4,7 @@
  *
  * The rules against it were already written down, in the system prompt and
  * the ui-ux skill: not the starter's palette, not Inter at every size, not a
- * purple-to-blue gradient, not emoji standing in for icons. Flash-Lite reads
+ * purple-to-blue gradient, not emoji standing in for icons. A small model reads
  * them and ships the starter's teal anyway. A rule the model can skip is a
  * suggestion; a check that hands the problem back is a rule.
  *

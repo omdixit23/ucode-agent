@@ -21,12 +21,12 @@ import { formatDuration, doneLine } from './activity.js';
 import { renderer, render } from './markdown.js';
 
 const COMMANDS = [
-  '/help', '/model', '/models', '/session', '/sessions', '/resume',
+  '/help', '/session', '/sessions', '/resume',
   '/new', '/remember', '/skills', '/clear', '/search', '/copy', '/exit',
 ];
 
 /** The tag on an approval prompt. */
-export const badge = (risk) => ({ command: ' shell ', mcp: ' tool ', trust: ' project ', model: ' model ' })[risk] ?? ' outside project ';
+export const badge = (risk) => ({ command: ' shell ', mcp: ' tool ', trust: ' project ' })[risk] ?? ' outside project ';
 
 export class Plain {
   constructor({ cwd, input = process.stdin, output = process.stdout } = {}) {
@@ -34,7 +34,6 @@ export class Plain {
     this.output = output;
     this.closed = false;
     this.mode = 'build';   // no way to toggle without a keyboard; stays here
-    this.model = '';
     this.timer = null;
     this.frame = 0;
     this.md = renderer(output.columns || 80);
@@ -89,9 +88,8 @@ export class Plain {
     this.output.write('\x1B[2J\x1B[3J\x1B[H');
   }
 
-  header({ cwd, model, used, limit, title }) {
+  header({ cwd, used, limit, title }) {
     this.stopSpinner();
-    this.model = model || this.model;
     this.percent = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0;
 
     const width = this.width();
@@ -106,7 +104,7 @@ export class Plain {
     ];
 
     // There is no input box to hang the status off here, so it goes on the
-    // last row inside the header box — still framed, still the same three
+    // last row inside the header box — still framed, still the same
     // facts, just attached to the only box this interface has.
     const rows = width >= BANNER_WIDTH + 30
       ? BANNER.map((art, i) => {
@@ -133,11 +131,11 @@ export class Plain {
 
   setFacts() { /* nothing to repaint without a frame */ }
 
-  /** The same three facts the full screen shows, on the row under the header. */
+  /** The same two facts the full screen shows, on the row under the header. */
   statusRow() {
     const inner = this.width() - 2;
     const chip = modeChip(this.mode);
-    const left = ` ${chip}  ${chalk.white(this.model || '—')}`;
+    const left = ` ${chip}`;
     const percent = Math.round(this.percent ?? 0);
     const right = `${percent >= 75 ? theme.warn(`${percent}%`) : dim(`${percent}%`)} `;
     const pad = Math.max(1, inner - visLen(left) - visLen(right));
