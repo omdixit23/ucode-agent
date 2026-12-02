@@ -23,7 +23,7 @@ export default async function ({ test, section, ok, eq, tmp }) {
     await fs.mkdir(dir, { recursive: true });
     setRoot(dir);
     try {
-      await fs.writeFile(path.join(dir, 'long.js'), "for (let i = 0; i < 20000; i++) console.log('line ' + i);\nconsole.error('THE ERROR');\nprocess.exitCode = 3;\n");
+      await fs.writeFile(path.join(dir, 'long.js'), "for (let i = 0; i < 20000; i++) console.log('line ' + i);\nconsole.log('THE ERROR');\nprocess.exitCode = 3;\n");
       const out = await runCommand({ command: 'node long.js' });
       eq(out.exitCode, 3);
       ok(out.content.includes('exit code: 3') && out.content.includes('line 0'), 'the start');

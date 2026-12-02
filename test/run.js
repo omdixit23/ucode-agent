@@ -330,11 +330,11 @@ await test('coloured lines keep their colours — only cursor-moving escapes go'
   eq(screen.lines.length, before, 'no line of narration is left behind');
 });
 
-await test('it carries the mode, the model and the percentage — and nothing else', () => {
+await test('it carries the mode and the percentage — never the model, and nothing else', () => {
   const { screen } = fakeScreen();
   const row = bare(screen.statusRow());
   ok(row.includes('BUILD'), `no mode in "${row}"`);
-  ok(row.includes('Model X'), `no model in "${row}"`);
+  ok(!row.includes('Model X'), `which AI it is stays out of "${row}"`);
   ok(/\b4%/.test(row), `no percentage in "${row}"`);
   ok(!/OpenRouter/i.test(row), 'the provider name should be gone');
   ok(!/\d{1,2} \w{3} \d{4}/.test(row), 'no date down here');
@@ -1732,7 +1732,7 @@ await test('a dropped socket is a retryable network failure, not a mystery', () 
   err.cause = Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' });
   const f = explain(err);
   eq(f.kind, 'network');
-  ok(f.failed.includes('terminated') || f.failed.includes('other side closed'));
+  ok(/dropped/.test(f.failed), f.failed);
 });
 
 await test('the usual connection errors land in the same place', () => {
