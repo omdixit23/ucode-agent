@@ -9,8 +9,10 @@ text is not in the file as written), `src/core/window.js` (the anchored
 summary template), `src/core/provider.js` (the context-overflow and
 transient-error patterns, and tool-name repair), `src/tools/shell.js` (long
 output saved to a file and previewed), `src/ui/screen.js` and `src/core/loop.js`
-(a message sent mid-turn joins it, and the answer to a tool call cut off at the
-length limit).
+(a message sent mid-turn joins it, the answer to a tool call cut off at the
+length limit, and the ask_user tool's wording), `src/core/context.js` (reading
+AGENTS.md, or CLAUDE.md where there is none) and `src/tools/web.js` (read_url's
+limits: http(s) only, no credentials, redirects checked, 5 MB, 30 seconds).
 
 ```
 MIT License

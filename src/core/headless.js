@@ -20,6 +20,12 @@ export class Headless extends Plain {
     super({ cwd, input: Readable.from([]), output: process.stderr });
     this.yes = yes;
     this.answer = '';
+    this.noKeyboard = true; // ask_user takes the first option rather than waiting
+  }
+
+  /** Nothing can be picked with no keyboard; ask_user checks noKeyboard first. */
+  choose() {
+    return Promise.resolve(null);
   }
 
   assistant(text, opts = {}) {

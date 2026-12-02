@@ -142,9 +142,16 @@ async function readCapped(file) {
  */
 export async function loadMemory(root) {
   const personal = await readCapped(GLOBAL_MEMORY);
+  // A project's own agent instructions, read the way opencode reads them (MIT,
+  // see THIRD_PARTY_NOTICES.md): AGENTS.md, or CLAUDE.md where there is none.
+  // Before UCODE.md, so ucode's own file still wins where they disagree.
+  let agentsFile = 'AGENTS.md';
+  let agents = await readCapped(path.join(root, agentsFile));
+  if (!agents) agents = await readCapped(path.join(root, (agentsFile = 'CLAUDE.md')));
   const project = await readCapped(path.join(root, MEMORY_FILE));
   const parts = [];
   if (personal) parts.push(`From ~/.ucode/${MEMORY_FILE} (applies everywhere):\n${personal}`);
+  if (agents) parts.push(`From ./${agentsFile} (this project's instructions for coding agents):\n${agents}`);
   if (project) parts.push(`From ./${MEMORY_FILE} (this project):\n${project}`);
   return parts.join('\n\n');
 }

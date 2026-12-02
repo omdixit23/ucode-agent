@@ -176,7 +176,7 @@ const TRACE_FILE = process.env.UCODE_TRACE
 /** Tool results worth re-sending in full only while they are recent. */
 const THIN_RESULTS = new Set([
   'read_file', 'read_files', 'grep', 'glob', 'list_dir', 'run_command', 'run_commands',
-  'look_at_app', 'web_search', 'edit_file', 'multi_edit', 'edit_files',
+  'look_at_app', 'web_search', 'read_url', 'edit_file', 'multi_edit', 'edit_files',
   // create_app hands back the starter's files in full so they are never read.
   // That is worth a round trip once and nothing at all after the next few
   // steps, by which point they are on disk like any other file.
@@ -392,7 +392,25 @@ const WORKER_STEPS = Number(process.env.UCODE_WORKER_STEPS) || 60;
 
 /** Workers build; they do not plan, delegate further, or load skills themselves. */
 // create_app too: a worker builds a part of the app the lead already made.
-const WORKER_EXCLUDED = new Set(['delegate', 'update_plan', 'load_skill', 'create_app']);
+const WORKER_EXCLUDED = new Set(['delegate', 'update_plan', 'load_skill', 'create_app', 'ask_user']);
+
+/** Asking beats guessing on a real fork in the road. Wording after opencode's question tool (MIT). */
+const askTool = {
+  name: 'ask_user',
+  description:
+    'Ask the user one multiple-choice question and wait for the answer. Only for a decision ' +
+    'that is genuinely theirs and changes what you build - not for things you can settle yourself, ' +
+    'and never to ask permission to carry on. Give 2 to 6 short options; if you recommend one, put ' +
+    'it first and add "(Recommended)". A way to type their own answer is added for you.',
+  parameters: {
+    type: 'object',
+    properties: {
+      question: { type: 'string', description: 'The question, ending with a question mark.' },
+      options: { type: 'array', description: '2 to 6 short choices.', items: { type: 'string' } },
+    },
+    required: ['question', 'options'],
+  },
+};
 
 const planTool = {
   name: 'update_plan',
@@ -1463,7 +1481,7 @@ export class Agent {
     // look gets the look note below, never an app's scope and design notes.
     const aboutLook = WANTS_LOOK.test(input) || this.lookTurn === true;
     request.content = (aboutLook ? input : withScope(input, { hasCode: !this.fresh })) + added.text;
-    this.wantsWeb = WANTS_WEB.test(input);
+    this.wantsWeb = WANTS_WEB.test(input) || /https?:\/\//i.test(input);
     this.wantsLook = WANTS_LOOK.test(input) || this.lookTurn === true;
     // Offering the tools was not enough: the model said "Changing the look"
     // and stopped. Said on the request itself, it calls them.
@@ -1534,9 +1552,9 @@ export class Agent {
    * wrong turns available to a model deciding what to do next.
    */
   toolsNow() {
-    const all = [...tools, loadSkillTool, planTool, delegateTool, ...(this.wantsLook ? [lookTool, terminalTool] : [])];
+    const all = [...tools, loadSkillTool, planTool, askTool, delegateTool, ...(this.wantsLook ? [lookTool, terminalTool] : [])];
     const live = this.fresh
-      ? all.filter((t) => !LOOKUP_TOOLS.has(t.name) && !(t.name === 'web_search' && !this.wantsWeb))
+      ? all.filter((t) => !LOOKUP_TOOLS.has(t.name) && !(['web_search', 'read_url'].includes(t.name) && !this.wantsWeb))
       : all;
     // MCP tools can do anything their server does, so a read-only turn gets none.
     if (this.ui.mode !== 'plan' && !this.readOnly) return [...live, ...(this.mcp?.tools() ?? [])];
@@ -2467,6 +2485,7 @@ export class Agent {
 
     if (call.name === 'load_skill') return this.loadSkill(call.args?.name);
     if (call.name === 'update_plan') return this.updatePlan(call.args?.items);
+    if (call.name === 'ask_user') return this.askUser(call.args ?? {});
     if (call.name === 'delegate') return this.delegate(call.args?.tasks);
     if (call.name === 'change_look') return this.changeLook(call.args ?? {});
     if (call.name === 'change_terminal') return this.changeTerminal(call.args ?? {});
@@ -2630,6 +2649,47 @@ export class Agent {
       (out) => { trace({ kind: 'tool', name: call.name, ms: Date.now() - started }); countTool(this.stats, call, out); return { out }; },
       (err) => { trace({ kind: 'tool', name: call.name, ms: Date.now() - started, err: err?.kind }); countTool(this.stats, call, null, err); return { err }; }
     );
+  }
+
+  /**
+   * ask_user: one multiple-choice question. On the full screen it is ucode's
+   * own picker; in a plain terminal a numbered list; with no one at the
+   * keyboard (ucode -p) the first option is taken and the model is told so.
+   */
+  async askUser({ question, options }) {
+    const asked = String(question ?? '').trim();
+    const choices = (Array.isArray(options) ? options : []).map((o) => String(o ?? '').trim()).filter(Boolean).slice(0, 6);
+    if (!asked || choices.length < 2) {
+      throw new ToolFailure({
+        kind: 'bad_args',
+        attempted: 'asking the user a question',
+        failed: 'It needs a "question" and at least two "options".',
+        fix: 'Call ask_user again with both, or make the choice yourself and say which.',
+      });
+    }
+    const own = 'Something else (type it)';
+    this.ui.stopSpinner?.();
+    if (this.ui.noKeyboard) {
+      this.ui.note(`no one to ask, so took the first option: ${choices[0]}`);
+      return { content: `No one is at the keyboard, so the first option was taken: "${choices[0]}". Carry on with it, and say in your reply that you chose it.`, summary: choices[0] };
+    }
+    const index = this.ui.pick
+      ? await this.ui.pick([...choices, own], { title: asked, hint: '↑↓ move · enter to choose · esc to skip' })
+      : await this.ui.choose(asked, [...choices, own], { allowNone: false });
+    const skipped = { content: 'The user closed the question without answering. Make the most sensible choice yourself, carry on, and say which you picked.', summary: 'skipped' };
+    // A turn stopped while the picker was open: the loop sees the stop after this returns.
+    if (!Number.isInteger(index) || this.abort?.signal.aborted) return skipped;
+    let answer = choices[index];
+    if (index === choices.length) {
+      // Anything typed while the model was working is a message for later, not this answer.
+      const held = this.ui.queue?.splice(0) ?? [];
+      this.ui.note?.('type your answer and press enter');
+      answer = String((await this.ui.ask()) ?? '').trim();
+      this.ui.queue?.unshift(...held);
+      if (!answer) return skipped;
+    }
+    this.ui.note?.(`${asked} → ${answer}`);
+    return { content: `The user answered "${asked}" with: "${answer}". Carry on with that in mind.`, summary: answer };
   }
 
   updatePlan(items) {
@@ -3278,7 +3338,11 @@ export class Agent {
    */
   async maybeFold({ force = false } = {}) {
     const limit = contextLimit();
-    if (!force && !tooBig(this.working, limit)) return;
+    // Measured on what is actually sent. Old tool results are already cut down
+    // before each request (lean, dedupe: opencode clears them the same way), so
+    // the full record overstates the size, and folding on it spent a summary
+    // request (one of everyone's shared free requests) on a conversation that still fit.
+    if (!force && !tooBig(dedupe(lean(this.working)), limit)) return;
 
     this.ui.startSpinner('context is filling up — summarizing earlier turns');
     try {

@@ -12,7 +12,7 @@ import { renameSymbol } from './rename.js';
 import { addBlock, BLOCK_NAMES, PLAIN_BLOCK_NAMES, ALL_BLOCK_NAMES } from './blocks.js';
 import { typeOf } from './types.js';
 import { runCommand, runCommands } from './shell.js';
-import { webSearch } from './web.js';
+import { webSearch, readUrl } from './web.js';
 import { createApp, normaliseFiles, TEMPLATE_NAMES, TEMPLATE_NOTES } from './scaffold.js';
 import { deploy } from './deploy.js';
 import { clip, READ_LINES } from './shared.js';
@@ -509,6 +509,18 @@ export const tools = [
       required: ['query'],
     },
   },
+  {
+    name: 'read_url',
+    description:
+      'Read one web page as plain text: a link the user gave, docs for an API, a page a search ' +
+      'turned up. Public http(s) pages only - nothing on this computer or a private network. ' +
+      'Long pages are cut at 20,000 characters. Cite the link you used.',
+    parameters: {
+      type: 'object',
+      properties: { url: str('The full link, starting with https://.') },
+      required: ['url'],
+    },
+  },
 ];
 
 const run = {
@@ -530,6 +542,7 @@ const run = {
   run_command: runCommand,
   run_commands: runCommands,
   web_search: webSearch,
+  read_url: (args) => readUrl(args),
   /**
    * Loaded when it is used, not when ucode starts.
    *
@@ -549,7 +562,7 @@ export const MUTATING = new Set([
 ]);
 
 /** Tools with no side effects, so several may run at the same time. */
-export const PARALLEL_SAFE = new Set(['read_file', 'read_files', 'list_dir', 'glob', 'grep', 'web_search', 'find_symbol', 'outline', 'type_of']);
+export const PARALLEL_SAFE = new Set(['read_file', 'read_files', 'list_dir', 'glob', 'grep', 'web_search', 'read_url', 'find_symbol', 'outline', 'type_of']);
 
 /** Tools withheld in plan mode. Withholding beats asking a model not to. */
 export const WRITES = new Set([
@@ -721,6 +734,10 @@ export function describe(name, args = {}) {
       return `Looking at ${clip(args.url, 40)} on a phone and a desktop`;
     case 'web_search':
       return `Searching the web for ${clip(args.query, 60)}`;
+    case 'ask_user':
+      return `Asking: ${clip(args.question, 70)}`;
+    case 'read_url':
+      return `Reading ${clip(args.url, 60)}`;
     case 'load_skill':
       return `Loading the ${clip(args.name, 40)} skill`;
     case 'change_look':
