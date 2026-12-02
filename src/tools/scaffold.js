@@ -15,7 +15,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ToolFailure } from '../core/failure.js';
-import { resolveIn, guard, result, askedForPlainHtml, writeTracked } from './shared.js';
+import { resolveIn, guard, result, askedForPlainHtml, namedPage, writeTracked } from './shared.js';
 import { batchWrite } from './files.js';
 import { packageJsonWritten, installIn } from './shell.js';
 import { restore, populate } from './cache.js';
@@ -84,6 +84,53 @@ export function intoFolder(files, folder) {
     if (path.isAbsolute(p) || p.startsWith('..') || p.startsWith(prefix)) return f;
     return { ...f, path: prefix + p };
   });
+}
+
+const posixPath = (p) => path.posix.normalize(String(p).replace(/\\/g, '/'));
+// ponytail: quoted href/src only; a page that pulls a sibling in through url(), import or
+// fetch loses it at the root. Fine while a named page is one file; scan those too if not.
+const LOCAL_LINK = /\b(?:href|src)\s*=\s*["']([^"'#?]+)["']/gi;
+
+/**
+ * "Build it in index.html" means index.html, in the project root. Left to
+ * itself the model makes an app folder of its own (ledger/index.html) and the
+ * user has to go looking. A write that puts one page, and only files beside
+ * it, into one folder that does not exist yet is pointed back at the name the
+ * user gave. Anything else is left alone: two pages, nested folders, a file
+ * that would land on one already there, or a page that links a file the call
+ * does not carry (the starter's stylesheet, say), which would 404 at the root.
+ *
+ * @param {string} name     the tool: write_file, batch_write or create_app
+ * @param {object} args     its arguments
+ * @param {string|null} page the page the user named (namedPage())
+ * @param {(rel: string) => boolean} isThere  does this path exist already
+ * @returns {object|null}   the arguments to use instead, or null to leave it
+ */
+export function toNamedPage(name, args, page, isThere) {
+  if (!page || !args) return null;
+  const list = name === 'write_file' ? [{ path: args.path, content: args.content }] : normaliseFiles(args.files);
+  if (!list.length || !list.every((f) => typeof f?.path === 'string' && typeof f?.content === 'string')) return null;
+  const folder = posixPath(name === 'create_app' ? args.folder ?? '' : list[0].path.split(/[\\/]/)[0]);
+  if (!folder || folder === '.' || folder.startsWith('..') || folder.includes('/') || isThere(folder)) return null;
+
+  const files = list.map((f) => {
+    const p = posixPath(f.path);
+    // create_app reads a bare path as inside its folder; the other two do not.
+    const rel = p.startsWith(`${folder}/`) ? p.slice(folder.length + 1) : name === 'create_app' ? p : '';
+    return { ...f, path: rel };
+  });
+  if (files.some((f) => !f.path || f.path.includes('/') || f.path.startsWith('..'))) return null;
+  const pages = files.filter((f) => /\.html?$/i.test(f.path));
+  if (pages.length !== 1 || files.some((f) => f !== pages[0] && isThere(f.path))) return null;
+  const beside = new Set(files.map((f) => f.path));
+  for (const [, ref] of pages[0].content.matchAll(LOCAL_LINK)) {
+    if (!/^(?:[a-z][\w+.-]*:|\/\/)/i.test(ref) && !beside.has(posixPath(ref))) return null;
+  }
+
+  const moved = files.map((f) => (f === pages[0] ? { ...f, path: page } : f));
+  if (name === 'write_file') return { ...args, path: page };
+  if (name === 'batch_write') return { ...args, files: moved };
+  return { ...args, folder: '.', files: moved };
 }
 
 /** What each starter is for, so the choice is made on purpose. */
@@ -372,6 +419,19 @@ export async function createApp({ folder, name, description, template = 'plain-h
   const target = resolveIn(folder, 'create_app', 'folder');
   const attempted = `creating an app in ${target.show}`;
   if (target.show === '.') {
+    // The user named the page, so it goes in the root as they asked, with no
+    // starter beside it (see toNamedPage). Only that page and flat files beside
+    // it: a whole project poured into the root is still refused.
+    const page = namedPage();
+    const flat = given.every((f) => !posixPath(f.path).includes('/'));
+    const pages = given.filter((f) => /\.html?$/i.test(f.path));
+    if (page && flat && pages.length === 1 && posixPath(pages[0].path) === page) {
+      await guard(target, `write ${page} in ${target.abs}`);
+      const wrote = await batchWrite({ files: given });
+      const out = result(`Wrote the app where the user asked for it, in the project root, with no starter:\n${wrote.content}`, `${given.length} written`);
+      if (wrote.diff?.length) out.diff = wrote.diff;
+      return out;
+    }
     throw new ToolFailure({
       kind: 'bad_args',
       attempted,

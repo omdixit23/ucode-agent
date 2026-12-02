@@ -57,8 +57,8 @@ import { chooseFile, projectFiles, loadAttachments } from './attach.js';
 import { runDoctor } from './doctor.js';
 import { JS_LOGIC } from './jslogic.js';
 import { deploy } from '../tools/deploy.js';
-import { normaliseFiles } from '../tools/scaffold.js';
-import { setPolicy, allowedNow, confirm } from '../tools/shared.js';
+import { normaliseFiles, toNamedPage } from '../tools/scaffold.js';
+import { setPolicy, allowedNow, confirm, namedPage } from '../tools/shared.js';
 import { genericLook, genericMessage } from './genericcheck.js';
 import { noteMistakes, lessonsText } from './lessons.js';
 import { Snapshots } from './snapshot.js';
@@ -725,6 +725,9 @@ function systemPrompt({ cwd, skills, mode, check, map, memory, lessons }) {
     'file you just wrote, and never read one back after edit_file — the result',
     'already contains it. Do not re-check work the checks have already reported on.',
     'Fast is not sloppy: it is the same work with the waiting taken out.',
+    '',
+    'A FILE THE USER NAMES IS THE FILE. "Build it in index.html" means index.html in',
+    'the project root, in one file: write it there, not in a new folder of your own.',
     '',
     'BUILD WHAT WAS ASKED - ALL OF IT, AND NOTHING ELSE. A short request ("a tasks',
     'app", "a quiz", "a snake game") still gets a complete, well-made app: every',
@@ -1917,6 +1920,9 @@ export class Agent {
   async runCalls(calls) {
     const groups = [];
     let batch = [];
+    // Before anything records the paths: the file list and every check after
+    // this see where the page really goes.
+    for (const call of calls) this.aimAtNamedPage(call);
 
     for (const call of calls) {
       if (PARALLEL_SAFE.has(call.name)) {
@@ -2165,7 +2171,8 @@ export class Agent {
     if (WHOLE_WRITES.has(call.name)) for (const f of this.writesOf(call)) this.wrote?.set(f.abs, f.size);
     if (call.name === 'create_app' && call.args?.folder) {
       const made = path.resolve(this.cwd, String(call.args.folder));
-      if (!(this.apps ??= []).includes(made)) this.apps.push(made);
+      // A page written into the root is not an app folder: the root holds the user's other files.
+      if (made !== path.resolve(this.cwd) && !(this.apps ??= []).includes(made)) this.apps.push(made);
       if (call.args.name) this.appName = String(call.args.name);
       this.appTemplate = String(call.args.template || 'plain-html');
     }
@@ -2275,6 +2282,20 @@ export class Agent {
           : ''),
     });
     return err.kind === 'bad_args';
+  }
+
+  /**
+   * "Build it in index.html": the page goes where the user said, not into a
+   * folder the model made up. Never onto a page that is already there — the
+   * user's own, or one written earlier this turn. See toNamedPage.
+   */
+  aimAtNamedPage(call) {
+    if (!WHOLE_WRITES.has(call.name)) return;
+    const page = namedPage();
+    const isThere = (p) => existsSync(path.resolve(this.cwd, p));
+    if (!page || isThere(page)) return;
+    const aimed = toNamedPage(call.name, call.args, page, isThere);
+    if (aimed) call.args = aimed;
   }
 
   /** The files a whole-file write names, resolved the way the tool will resolve them. */

@@ -153,6 +153,14 @@ export function askedForPlainHtml() {
   return !NAMES_FRAMEWORK.test(request);
 }
 
+/** "build it in index.html", "save it as game.html" — a bare page name, no folder. */
+const NAMED_PAGE = /\b(?:in|into|as|to|called|named)\s+[`"']?([\w-][\w.-]*\.html?)\b(?!\/)/i;
+
+/** The page the user named for the app, or null. */
+export function namedPage() {
+  return NAMED_PAGE.exec(request)?.[1] ?? null;
+}
+
 // ---------------------------------------------------------------------------
 // Paths
 // ---------------------------------------------------------------------------

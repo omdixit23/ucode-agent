@@ -451,8 +451,15 @@ export async function withStaticServer(dir, fn) {
     '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png',
   };
 
+  // A page the user named (timer.html) and no index.html: "/" is that page,
+  // or the look opens a 404 and the model "fixes" it with a redirect page.
+  const pages = fsSync.existsSync(path.join(root, 'index.html'))
+    ? []
+    : fsSync.readdirSync(root).filter((f) => /\.html?$/i.test(f));
+  const home = pages.length === 1 ? `/${pages[0]}` : '/index.html';
+
   const server = http.createServer((req, res) => {
-    const rel = (req.url === '/' ? '/index.html' : req.url).split('?')[0];
+    const rel = (req.url === '/' ? home : req.url).split('?')[0];
     const file = path.join(root, decodeURIComponent(rel));
     if (!file.startsWith(root)) { res.writeHead(403); res.end(); return; }
     fsSync.readFile(file, (err, buf) => {
