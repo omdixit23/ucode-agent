@@ -79,10 +79,10 @@ async function checkBrowser() {
 
 async function checkVersion() {
   try {
-    const r = await fetch('https://registry.npmjs.org/ucode-agent/latest', { signal: timed() });
+    const r = await fetch('https://registry.npmjs.org/@omdixit23/ucode/latest', { signal: timed() });
     const latest = (await r.json()).version;
     return newer(latest, VERSION)
-      ? { ok: null, name: 'ucode', detail: `${VERSION} · ${latest} is out`, fix: 'It updates itself on the next start, or: npm install -g ucode-agent' }
+      ? { ok: null, name: 'ucode', detail: `${VERSION} · ${latest} is out`, fix: 'It updates itself on the next start, or: npm install -g @omdixit23/ucode' }
       : { ok: true, name: 'ucode', detail: `${VERSION} · up to date` };
   } catch {
     return { ok: true, name: 'ucode', detail: VERSION };

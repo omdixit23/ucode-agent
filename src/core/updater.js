@@ -19,7 +19,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { VERSION } from './version.js';
 
-const PACKAGE = 'ucode-agent';
+const PACKAGE = '@omdixit23/ucode';
 const PACKAGE_ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const HOME = path.join(os.homedir(), '.ucode');
 const LOCK = path.join(HOME, 'update.lock');

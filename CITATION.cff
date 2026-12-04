@@ -5,7 +5,7 @@ authors:
   - family-names: Dixit
     given-names: Om
 repository-code: "https://github.com/omdixit23/ucode-agent"
-url: "https://www.npmjs.com/package/ucode-agent"
+url: "https://www.npmjs.com/package/@omdixit23/ucode"
 license: AGPL-3.0-only
 version: 1.69.0
 date-released: 2026-12-01

@@ -45,7 +45,7 @@ async function browser() {
         kind: 'no_playwright',
         attempted: 'starting a browser',
         failed: `playwright-core could not be loaded: ${err.message}`,
-        fix: 'Reinstall ucode (npm install -g ucode-agent). Carry on without looking at the app, and say so.',
+        fix: 'Reinstall ucode (npm install -g @omdixit23/ucode). Carry on without looking at the app, and say so.',
       });
     }
     const tried = [];

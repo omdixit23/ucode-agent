@@ -1348,7 +1348,7 @@ export class Agent {
     this.ui.blank();
     this.ui.write(`  ${blue('Any of these work:')}`);
     this.ui.write(`    ${sky('ucode.cmd')}          the cmd shim, which keeps the keyboard`);
-    this.ui.write(`    ${sky('npx ucode-agent')}    runs it directly`);
+    this.ui.write(`    ${sky('npx @omdixit23/ucode')}    runs it directly`);
     this.ui.write('    or start it from Command Prompt or Windows Terminal');
     this.ui.blank();
   }

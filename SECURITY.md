@@ -7,4 +7,4 @@ welcome and taken seriously.
 this repository → **Report a vulnerability**. Please do not open a public issue
 for it.
 
-Only the latest release on npm (`ucode-agent`) gets fixes.
+Only the latest release on npm (`@omdixit23/ucode`) gets fixes.

@@ -5,8 +5,8 @@
 **A free, open-source AI coding agent for your terminal.**<br>
 Builds whole apps in about a minute, free and with no key — then opens them and clicks through to check its own work.
 
-[![npm](https://img.shields.io/npm/v/ucode-agent?color=4d8dff&label=npm)](https://www.npmjs.com/package/ucode-agent)
-[![downloads](https://img.shields.io/npm/dm/ucode-agent?color=4d8dff)](https://www.npmjs.com/package/ucode-agent)
+[![npm](https://img.shields.io/npm/v/@omdixit23/ucode?color=4d8dff&label=npm)](https://www.npmjs.com/package/@omdixit23/ucode)
+[![downloads](https://img.shields.io/npm/dm/@omdixit23/ucode?color=4d8dff)](https://www.npmjs.com/package/@omdixit23/ucode)
 [![tests](https://github.com/omdixit23/ucode-agent/actions/workflows/test.yml/badge.svg)](https://github.com/omdixit23/ucode-agent/actions/workflows/test.yml)
 [![license](https://img.shields.io/badge/license-AGPL--3.0-4d8dff)](LICENSE)
 [![node](https://img.shields.io/badge/node-%E2%89%A522-4d8dff)](https://nodejs.org)
@@ -17,8 +17,8 @@ Builds whole apps in about a minute, free and with no key — then opens them an
 </div>
 
 ```bash
-npm i -g ucode-agent     # Node 22 or newer
-ucode                    # in any project folder: no key, no account, no setup
+npm i -g @omdixit23/ucode   # Node 22 or newer
+ucode                       # in any project folder: no key, no account, no setup
 ```
 
 A coding agent that lives in your terminal, like Claude Code or Codex CLI — but
@@ -103,8 +103,10 @@ space straight back when it finishes.
 ## Install
 
 ```bash
-npm i -g ucode-agent
+npm i -g @omdixit23/ucode
 ```
+
+Had the old `ucode-agent`? Remove it first, since both install the `ucode` command: `npm rm -g ucode-agent`.
 
 Then, in any project:
 
@@ -638,7 +640,7 @@ npm test
 
 `npm link` matters while developing: it symlinks the global command to your
 working copy, so an edit is live on the next launch. Running
-`npm i -g ucode-agent` replaces that with a frozen copy from the registry and
+`npm i -g @omdixit23/ucode` replaces that with a frozen copy from the registry and
 your edits stop taking effect.
 
 The tests need no network and no framework — `node test/run.js` runs them all.

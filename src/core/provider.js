@@ -351,7 +351,7 @@ function fromService({ code, retry_after: after, reset_at: reset }) {
       return {
         kind: 'offline',
         failed: 'ucode\'s AI service is switched off right now.',
-        fix: 'Nothing is wrong on your computer, and your work is saved. Try again later, and make sure ucode is up to date: npm install -g ucode-agent',
+        fix: 'Nothing is wrong on your computer, and your work is saved. Try again later, and make sure ucode is up to date: npm install -g @omdixit23/ucode',
       };
     case 'refused':
       return { kind: 'refused', failed: 'The AI service declined this request.', fix: 'Say it another way, or /new to start fresh.' };
@@ -366,7 +366,7 @@ function fromService({ code, retry_after: after, reset_at: reset }) {
       return { kind: 'bad_request', failed: 'The AI service could not accept this request.', fix: 'The conversation has something in it that it will not take. /new starts a fresh one.' };
     case 'not_found':
     case 'method':
-      return { kind: 'outdated', failed: 'This version of ucode no longer matches its AI service.', fix: 'Update it: npm install -g ucode-agent' };
+      return { kind: 'outdated', failed: 'This version of ucode no longer matches its AI service.', fix: 'Update it: npm install -g @omdixit23/ucode' };
     case 'timeout':
       return { kind: 'timeout', failed: 'The AI service did not answer in time.', fix: `Send it again in a minute. ${DOCTOR}` };
     case 'cut':
