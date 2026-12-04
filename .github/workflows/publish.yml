@@ -1,0 +1,29 @@
+name: publish
+
+# npm trusted publishing: no token. npm checks this repo + this file by name.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+  schedule:
+    - cron: '30 17 4 12 *' # 1.69.0 once the npm hold ends: 2026-12-04 23:00 IST. Remove after.
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - run: npm i -g npm@latest # trusted publishing needs npm 11.5.1+
+      - run: npm ci
+      - run: npm publish # prepublishOnly runs the key check and the tests
+        env:
+          UCODE_SNAPSHOTS: '0'
+          UCODE_LESSONS: '0'
