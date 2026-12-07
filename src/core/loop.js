@@ -63,7 +63,7 @@ import { genericLook, genericMessage } from './genericcheck.js';
 import { noteMistakes, lessonsText } from './lessons.js';
 import { Snapshots } from './snapshot.js';
 import { loadSettings, addAllow, isTrusted, trust, runHook } from './settings.js';
-import { McpHub, readServers, USER_MCP, projectMcpFile } from './mcp.js';
+import { McpHub, readServers, addServer, USER_MCP, projectMcpFile } from './mcp.js';
 import { loadCommands, expandCommand } from './commands.js';
 import { SPINNERS, setLook, look, normaliseColour, CREDIT } from '../ui/theme.js';
 import { VERSION } from './version.js';
@@ -392,7 +392,7 @@ const WORKER_STEPS = Number(process.env.UCODE_WORKER_STEPS) || 60;
 
 /** Workers build; they do not plan, delegate further, or load skills themselves. */
 // create_app too: a worker builds a part of the app the lead already made.
-const WORKER_EXCLUDED = new Set(['delegate', 'update_plan', 'load_skill', 'create_app', 'ask_user']);
+const WORKER_EXCLUDED = new Set(['delegate', 'update_plan', 'load_skill', 'create_app', 'ask_user', 'add_mcp']);
 
 /** Asking beats guessing on a real fork in the road. Wording after opencode's question tool (MIT). */
 const askTool = {
@@ -409,6 +409,28 @@ const askTool = {
       options: { type: 'array', description: '2 to 6 short choices.', items: { type: 'string' } },
     },
     required: ['question', 'options'],
+  },
+};
+
+/** Installing an MCP server the user asked for, live in this session (opencode: `opencode mcp add`). */
+const addMcpTool = {
+  name: 'add_mcp',
+  description:
+    'Install an MCP server the user asked for: saves it to their ucode config and connects it ' +
+    'now, so its tools are yours from the next step. Local server: command and args, e.g. "npx" ' +
+    'with ["-y", "@upstash/context7-mcp"]. Remote server: url, plus headers if it needs them. ' +
+    'Write a token as ${ENV_NAME}, never the secret itself.',
+  parameters: {
+    type: 'object',
+    properties: {
+      name: { type: 'string', description: 'Short name, letters, digits, - _ . only.' },
+      command: { type: 'string' },
+      args: { type: 'array', items: { type: 'string' } },
+      url: { type: 'string' },
+      headers: { type: 'object', additionalProperties: { type: 'string' } },
+      project: { type: 'boolean', description: 'Only for this project instead of every project.' },
+    },
+    required: ['name'],
   },
 };
 
@@ -980,6 +1002,18 @@ function systemPrompt({ cwd, skills, mode, check, map, memory, lessons }) {
     '  words are said about every app; say what this one does instead.',
     '- Brevity is about your prose and never about your work. What you build is',
     '  finished: every control wired, every state handled, no TODO left behind.',
+    '',
+    '## Installing things',
+    '',
+    'When the user asks you to install, add or download something, do it yourself; do not',
+    'hand them steps. Use the official package or the source they named, then check it worked.',
+    '- Package or CLI: run_command with the right manager (npm i -g for a CLI they want',
+    '  everywhere, otherwise in the project; pip, cargo, winget, brew). Check with --version.',
+    '- File: curl -L -o <name> <url> into the folder they mean, then say where it landed.',
+    '- MCP server: add_mcp. If you do not know its command or URL, look it up first.',
+    '- Skill: write .ucode/skills/<name>/SKILL.md (frontmatter with name and description),',
+    '  then follow it now; it is listed from the next start.',
+    '- Never pipe a downloaded script into a shell unless the user asked for that exact one.',
     ...(list ? [
       '',
       '## Skills',
@@ -1552,13 +1586,13 @@ export class Agent {
    * wrong turns available to a model deciding what to do next.
    */
   toolsNow() {
-    const all = [...tools, loadSkillTool, planTool, askTool, delegateTool, ...(this.wantsLook ? [lookTool, terminalTool] : [])];
+    const all = [...tools, loadSkillTool, planTool, askTool, delegateTool, addMcpTool, ...(this.wantsLook ? [lookTool, terminalTool] : [])];
     const live = this.fresh
       ? all.filter((t) => !LOOKUP_TOOLS.has(t.name) && !(['web_search', 'read_url'].includes(t.name) && !this.wantsWeb))
       : all;
     // MCP tools can do anything their server does, so a read-only turn gets none.
     if (this.ui.mode !== 'plan' && !this.readOnly) return [...live, ...(this.mcp?.tools() ?? [])];
-    return live.filter((t) => !WRITES.has(t.name) && t !== lookTool && t !== terminalTool);
+    return live.filter((t) => !WRITES.has(t.name) && t !== lookTool && t !== terminalTool && t !== addMcpTool);
   }
 
   /**
@@ -2486,6 +2520,7 @@ export class Agent {
     if (call.name === 'load_skill') return this.loadSkill(call.args?.name);
     if (call.name === 'update_plan') return this.updatePlan(call.args?.items);
     if (call.name === 'ask_user') return this.askUser(call.args ?? {});
+    if (call.name === 'add_mcp') return this.addMcp(call.args ?? {});
     if (call.name === 'delegate') return this.delegate(call.args?.tasks);
     if (call.name === 'change_look') return this.changeLook(call.args ?? {});
     if (call.name === 'change_terminal') return this.changeTerminal(call.args ?? {});
@@ -2556,6 +2591,29 @@ export class Agent {
       throw new ToolFailure({ kind: 'not_supported', attempted: `changing ${name}`, failed: done.message, fix: 'Tell the user what this terminal allows instead.' });
     }
     return { content: done.message, summary: 'terminal changed' };
+  }
+
+  /** add_mcp: save the server, then start it in this session. */
+  async addMcp({ name, command, args, url, headers, project }) {
+    const fail = (failed, fix) => { throw new ToolFailure({ kind: 'bad_args', attempted: `adding MCP server ${name}`, failed, fix }); };
+    if (!/^[\w.-]{1,40}$/.test(String(name ?? ''))) fail('the name must be letters, digits, - _ . only', 'Pick a short plain name.');
+    if (!command && !/^https?:\/\//.test(String(url ?? ''))) fail('neither a command nor an http(s) url was given', 'Give command (and args) for a local server, or url for a remote one.');
+    const spec = command
+      ? { command: String(command), args: Array.isArray(args) ? args.map(String) : [] }
+      : { url: String(url), ...(headers && typeof headers === 'object' ? { headers } : {}) };
+    // Always asked: it runs on every future start, and ${VARS} in it are filled from the environment.
+    await confirm(`install MCP server ${name}`, JSON.stringify(spec), 'command', null);
+    const file = project ? projectMcpFile(this.cwd) : USER_MCP;
+    if (this.mcp?.servers.get(name)?.ok) {
+      await addServer(file, name, spec);
+      return { content: `Saved ${name} to ${file}. A server of that name is already running; the new settings apply next time ucode starts.`, summary: `saved MCP ${name}` };
+    }
+    this.mcp ??= new McpHub();
+    this.mcp.servers.delete(name);
+    const s = (await this.mcp.start([{ name, ...spec }], { cwd: this.cwd })).find((x) => x.name === name);
+    if (!s?.ok) fail(`it did not start, so it was not saved: ${s?.error ?? 'no answer'}`, 'Check the command or URL in its docs and call add_mcp again.');
+    await addServer(file, name, spec);
+    return { content: `Installed ${name} (saved to ${file}) and connected: ${s.tools} tools, usable now.`, summary: `MCP ${name} connected · ${s.tools} tools` };
   }
 
   /** A tool from an MCP server: asked about first, unless always allowed. */

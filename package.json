@@ -1,6 +1,6 @@
 {
   "name": "@omdixit23/ucode",
-  "version": "1.69.0",
+  "version": "1.70.0",
   "description": "Free, open-source AI coding agent for your terminal: builds whole apps in about a minute with no key and no setup, edits real code, checks and fixes its own work.",
   "type": "module",
   "main": "ucode.js",
@@ -30,7 +30,9 @@
   "bugs": {
     "url": "https://github.com/omdixit23/ucode-agent/issues"
   },
-  "publishConfig": { "access": "public" },
+  "publishConfig": {
+    "access": "public"
+  },
   "homepage": "https://github.com/omdixit23/ucode-agent#readme",
   "engines": {
     "node": ">=22"
@@ -70,8 +72,5 @@
   "devDependencies": {
     "@types/node": "^26.6.2",
     "typescript": "^5.9.3"
-  },
-  "publishConfig": {
-    "access": "public"
   }
 }
