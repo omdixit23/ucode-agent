@@ -20,7 +20,7 @@ jobs:
           node-version: 22
       - run: npm i -g npm@latest # trusted publishing needs npm 11.5.1+
       - run: npm ci
-      - run: npm publish # prepublishOnly runs the key check and the tests
+      - run: npm publish --loglevel verbose # prepublishOnly runs the key check and the tests
         env:
           UCODE_SNAPSHOTS: '0'
           UCODE_LESSONS: '0'
