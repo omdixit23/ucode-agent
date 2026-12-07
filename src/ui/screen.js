@@ -64,9 +64,23 @@ export const isQuietCommand = (text) => /^\/\S/.test(String(text).trim()) && !/^
 export const COMMANDS = [
   '/help', '/session', '/sessions', '/resume',
   '/new', '/remember', '/skills', '/clear', '/search', '/copy', '/exit',
-  '/stats', '/doctor', '/deploy', '/look', '/undo',
+  '/stats', '/doctor', '/deploy', '/look', '/undo', '/redo', '/fork', '/export', '/children', '/agent',
   '/init', '/diff', '/commit', '/review', '/mcp', '/permissions', '/theme',
 ];
+
+/** Default keybinds, opencode's names and keys; settings "keybinds" override. */
+export const KEYBINDS = {
+  leader: 'ctrl+x',
+  messages_undo: '<leader>u', messages_redo: '<leader>r', session_export: '<leader>x',
+  session_new: '<leader>n', session_list: '<leader>l', theme_list: '<leader>t',
+  agent_list: '<leader>a', agent_cycle: 'shift+tab', session_child_list: '<leader>down',
+  session_fork: 'none', app_exit: '<leader>q',
+};
+const BIND_COMMANDS = {
+  messages_undo: '/undo', messages_redo: '/redo', session_export: '/export', session_new: '/new',
+  session_list: '/resume', theme_list: '/theme', agent_list: '/agent', session_child_list: '/children',
+  session_fork: '/fork', app_exit: '/exit',
+};
 
 // ANSI ----------------------------------------------------------------------
 const ESC = '\x1b';
@@ -1078,11 +1092,40 @@ export class Screen {
     );
   }
 
-  toggleMode() {
-    this.mode = this.mode === 'plan' ? 'build' : 'plan';
+  /** opencode's keybinds: "<leader>u", "ctrl+r", "shift+tab", "none"; commas give alternatives. */
+  setKeybinds(custom = {}) {
+    const all = { ...KEYBINDS, ...custom };
+    const seq = (k) => {
+      k = k.trim().toLowerCase();
+      const named = { tab: '\t', 'shift+tab': `${ESC}[Z`, escape: ESC, return: '\r', up: `${ESC}[A`, down: `${ESC}[B`,
+        left: `${ESC}[D`, right: `${ESC}[C`, f2: `${ESC}OQ`, space: ' ' }[k];
+      if (named) return named;
+      const ctrl = /^ctrl\+([a-z])$/.exec(k);
+      return ctrl ? String.fromCharCode(ctrl[1].charCodeAt(0) - 96) : k.length === 1 ? k : null;
+    };
+    this.leaderKey = seq(String(all.leader ?? 'ctrl+x'));
+    this.binds = Object.entries(all).filter(([a]) => a !== 'leader').flatMap(([action, spec]) =>
+      String(spec ?? 'none').split(',').filter((k) => k.trim() !== 'none').map((k) => {
+        const leader = k.trim().startsWith('<leader>');
+        return { action, leader, key: seq(leader ? k.trim().slice(8) : k) };
+      })).filter((b) => b.key);
+  }
+
+  /** A keybind's action: a slash command, sent as if typed, or the agent cycle. */
+  runBind(action) {
+    if (action === 'agent_cycle') { this.toggleMode(); return; }
+    this.buffer = BIND_COMMANDS[action];
+    this.cursor = this.buffer.length;
+    this.onKey('\r');
+  }
+
+  /** build → plan → each main agent from .ucode/modes (opencode's agent_cycle). */
+  toggleMode(to = null) {
+    const all = ['build', 'plan', ...(this.agents ?? [])];
+    this.mode = to ?? all[(all.indexOf(this.mode) + 1) % all.length];
     this.flash(this.mode === 'plan'
       ? 'plan mode — reads and researches, changes nothing'
-      : 'build mode — free to edit files and run commands');
+      : this.mode === 'build' ? 'build mode — free to edit files and run commands' : `${this.mode} agent`);
     this.onModeChange?.(this.mode);
     this.render();
   }
@@ -1653,6 +1696,19 @@ export class Screen {
       return;
     }
 
+    // Keybinds: the leader, then a key; or a direct key such as shift+tab.
+    if (!this.binds) this.setKeybinds();
+    if (this.leaderOn) {
+      this.leaderOn = false;
+      const hit = this.binds.find((b) => b.leader && b.key === key);
+      if (hit) this.runBind(hit.action);
+      else this.render();
+      return;
+    }
+    if (key === this.leaderKey) { this.leaderOn = true; this.flash('ctrl+x — then u undo · r redo · x export · n new · l sessions · t themes · a agents · ↓ helpers · q quit'); return; }
+    const direct = this.binds.find((b) => !b.leader && b.key === key);
+    if (direct && (direct.key.startsWith(ESC) || direct.key < ' ') && direct.key !== '\r') { this.runBind(direct.action); return; }
+
     switch (key) {
       case '\r':
       case '\n': {
@@ -1767,6 +1823,10 @@ export class Screen {
   // -- painting ------------------------------------------------------------
 
   render() {
+    // The bars before your messages follow the theme, old ones included.
+    const rail = blue(RAIL);
+    if (this.rail && this.rail !== rail) this.lines = this.lines.map((l) => (typeof l === 'string' ? l.split(this.rail).join(rail) : l));
+    this.rail = rail;
     if (this.closed) return;
     if (this.welcoming()) {
       this.renderWelcome();

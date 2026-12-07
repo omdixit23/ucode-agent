@@ -1,0 +1,40 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/omdixit23/ucode-agent/main/schema.json",
+  "title": "ucode settings (~/.ucode/settings.json, <project>/.ucode/settings.json)",
+  "type": "object",
+  "properties": {
+    "$schema": { "type": "string" },
+    "commands": { "enum": ["auto", "ask"], "description": "auto (default): nothing asks. ask: prompt before commands and other actions." },
+    "allow": { "type": "array", "items": { "type": "string" }, "description": "Commands that never ask, when commands is ask." },
+    "hooks": {
+      "type": "object",
+      "properties": {
+        "afterEdit": { "type": "array", "items": { "type": "string" }, "description": "Run after each edit; {files} is replaced." },
+        "beforeCommand": { "type": "array", "items": { "type": "string" } }
+      },
+      "additionalProperties": false
+    },
+    "keybinds": {
+      "type": "object",
+      "description": "opencode-style keys: \"<leader>u\", \"ctrl+r\", \"shift+tab\", \"none\"; commas give alternatives.",
+      "properties": {
+        "leader": { "type": "string", "default": "ctrl+x" },
+        "messages_undo": { "type": "string", "default": "<leader>u" },
+        "messages_redo": { "type": "string", "default": "<leader>r" },
+        "session_export": { "type": "string", "default": "<leader>x" },
+        "session_new": { "type": "string", "default": "<leader>n" },
+        "session_list": { "type": "string", "default": "<leader>l" },
+        "theme_list": { "type": "string", "default": "<leader>t" },
+        "agent_list": { "type": "string", "default": "<leader>a" },
+        "agent_cycle": { "type": "string", "default": "shift+tab" },
+        "session_child_list": { "type": "string", "default": "<leader>down" },
+        "session_fork": { "type": "string", "default": "none" },
+        "app_exit": { "type": "string", "default": "<leader>q" }
+      },
+      "additionalProperties": false
+    },
+    "lsp": { "type": "boolean", "default": true, "description": "Language-server errors after edits (TS, Python, Go, Rust), when a server is installed." },
+    "plugin": { "type": "array", "items": { "type": "string" }, "description": "Plugin files or npm packages, besides .ucode/plugins/*.js." }
+  }
+}

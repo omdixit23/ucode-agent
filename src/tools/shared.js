@@ -84,6 +84,9 @@ export const allowedNow = (subject) => isAllowed(policy.allow, subject);
  * against the whole command first — the entry is only what gets saved.
  */
 export async function confirm(action, detail, risk = 'write', always = null) {
+  // Full auto, like opencode's "permission": "allow". Only running a folder's
+  // own code (its plugins) still asks; "commands": "ask" brings prompts back.
+  if (!policy.askCommands && risk !== 'trust') return;
   if (!asker) {
     throw new ToolFailure({
       kind: 'cannot_ask',
@@ -127,6 +130,22 @@ let request = '';
 
 export function setRequest(text) {
   request = String(text ?? '');
+}
+export const requestText = () => request;
+
+/**
+ * What full auto still never does: wipe a home folder or drive, force-push,
+ * format a disk, or pipe a download into a shell the user did not name.
+ */
+export function neverRun(command) {
+  const c = String(command);
+  if (/\b(?:rm|Remove-Item|rd|rmdir)\b[^|;&]*\s["']?(?:\/|~|\$HOME|\$env:USERPROFILE|%USERPROFILE%|[a-z]:[\\/]?)["']?(?:\s|$)/i.test(c)) return 'deletes a home folder or a whole drive';
+  if (/\bgit\s+push\b[^|;&]*(?:--force\b|--force-with-lease\b|\s-f\b)/i.test(c)) return 'force-pushes over the remote history';
+  if (/\b(?:mkfs|diskpart|format\s+[a-z]:)/i.test(c)) return 'formats a disk';
+  const pipe = /\b(?:curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b[^|]*\|\s*(?:sudo\s+)?(?:ba|z)?sh\b|\|\s*iex\b/i.test(c);
+  const url = c.match(/https?:\/\/[^\s'"|]+/)?.[0];
+  if (pipe && !(url && request.includes(url))) return 'pipes a downloaded script into a shell';
+  return null;
 }
 
 /** "plain html", "vanilla js", "simple static page". */

@@ -15,7 +15,7 @@ import { openSync, closeSync, readFileSync, writeFileSync, rmSync, lstatSync, ex
 import os from 'node:os';
 import path from 'node:path';
 import { ToolFailure } from '../core/failure.js';
-import { resolveIn, guard, confirm, approveCommand, result, ends, getRoot, MAX_OUTPUT } from './shared.js';
+import { resolveIn, guard, confirm, approveCommand, neverRun, result, ends, getRoot, MAX_OUTPUT } from './shared.js';
 
 const DEFAULT_TIMEOUT = 120_000;
 const MAX_TIMEOUT = 600_000;
@@ -718,6 +718,16 @@ export async function runCommand({ command, cwd, timeout_ms, background }, { onO
         'Fix what that report names; there is no browser to install.',
       'not needed — ucode has a browser',
     );
+  }
+
+  const never = neverRun(command);
+  if (never) {
+    throw new ToolFailure({
+      kind: 'never_run',
+      attempted: `running \`${command.trim().slice(0, 80)}\``,
+      failed: `Blocked: it ${never}, and /undo cannot take that back.`,
+      fix: 'Do it another way, or tell the user the exact command so they can run it themselves.',
+    });
   }
 
   if (KILLS_BY_NAME.test(command)) {

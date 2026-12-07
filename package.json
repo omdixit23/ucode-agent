@@ -1,6 +1,6 @@
 {
   "name": "@omdixit23/ucode",
-  "version": "1.70.0",
+  "version": "1.71.0",
   "description": "Free, open-source AI coding agent for your terminal: builds whole apps in about a minute with no key and no setup, edits real code, checks and fixes its own work.",
   "type": "module",
   "main": "ucode.js",
@@ -14,7 +14,8 @@
     "templates/",
     "THIRD_PARTY_NOTICES.md",
     "NOTICE",
-    "LICENSE-DOCS"
+    "LICENSE-DOCS",
+    "schema.json"
   ],
   "scripts": {
     "start": "node ucode.js",

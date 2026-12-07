@@ -16,7 +16,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { appendFileSync, existsSync, statSync } from 'node:fs';
-import { readFile, readdir, access, mkdir } from 'node:fs/promises';
+import { readFile, readdir, access, mkdir, writeFile } from 'node:fs/promises';
 import { testRunnerFor, relatedCommand, summariseFailures } from './tests.js';
 import { LogWatch } from './livelog.js';
 import { checkHtml } from './htmlcheck.js';
@@ -38,10 +38,12 @@ import { projectMap, loadMemory, hasCode, remember, MEMORY_FILE } from './contex
 import { autoUpdate } from './updater.js';
 import { closeBrowser, forgetReviews } from '../tools/browser.js';
 import {
-  newSession, save, load, list, remove, removeAll, titleFrom,
+  newSession, save, load, list, remove, removeAll, titleFrom, HOME,
 } from './history.js';
 import { fold, usage, tooBig, SUMMARY_PROMPT, summaryRequest, forSummary } from './window.js';
-import { loadSkills, catalogue, findSkill, skillMessage, autoLoadFor } from './skills.js';
+import { pluginFiles, loadPlugins } from './plugins.js';
+import { Lsp } from './lsp.js';
+import { loadSkills, loadAgents, catalogue, findSkill, skillMessage, autoLoadFor } from './skills.js';
 import { Screen } from '../ui/screen.js';
 import { Plain } from '../ui/plain.js';
 import { theme, blue, sky, dim, formatTokens, relativeTime, shortenPath, clip,
@@ -392,7 +394,13 @@ const WORKER_STEPS = Number(process.env.UCODE_WORKER_STEPS) || 60;
 
 /** Workers build; they do not plan, delegate further, or load skills themselves. */
 // create_app too: a worker builds a part of the app the lead already made.
-const WORKER_EXCLUDED = new Set(['delegate', 'update_plan', 'load_skill', 'create_app', 'ask_user', 'add_mcp']);
+/** Built-in themes for /theme, opencode's names, as ucode accents. */
+const THEMES = {
+  ucode: '#4d8dff', tokyonight: '#7aa2f7', catppuccin: '#b4a7e5', gruvbox: '#d8a657', nord: '#88c0d0',
+  everforest: '#a7c080', kanagawa: '#7e9cd8', ayu: '#e6b673', 'one-dark': '#61afef', dracula: '#a990e0',
+  'rose-pine': '#d7a6a1', matrix: '#5cc98a',
+};
+const WORKER_EXCLUDED = new Set(['delegate', 'update_plan', 'load_skill', 'create_app', 'ask_user', 'add_mcp', 'install_plugin']);
 
 /** Asking beats guessing on a real fork in the road. Wording after opencode's question tool (MIT). */
 const askTool = {
@@ -413,6 +421,18 @@ const askTool = {
 };
 
 /** Installing an MCP server the user asked for, live in this session (opencode: `opencode mcp add`). */
+const installPluginTool = {
+  name: 'install_plugin',
+  description:
+    'Install a ucode plugin for the user and turn it on now: an npm package name, or a link ' +
+    'to a plugin .js file. It goes in ~/.ucode/plugins and its tools are usable at once.',
+  parameters: {
+    type: 'object',
+    properties: { source: { type: 'string', description: 'npm package name, or https link to a .js file' } },
+    required: ['source'],
+  },
+};
+
 const addMcpTool = {
   name: 'add_mcp',
   description:
@@ -482,6 +502,7 @@ const delegateTool = {
           properties: {
             name: { type: 'string', description: 'Two or three words: "api route", "upload ui".' },
             instructions: { type: 'string', description: 'Everything the worker needs to do its part completely.' },
+            agent: { type: 'string', description: 'Optional: a helper agent from the project to do this part.' },
           },
           required: ['name', 'instructions'],
         },
@@ -1010,10 +1031,20 @@ function systemPrompt({ cwd, skills, mode, check, map, memory, lessons }) {
     '- Package or CLI: run_command with the right manager (npm i -g for a CLI they want',
     '  everywhere, otherwise in the project; pip, cargo, winget, brew). Check with --version.',
     '- File: curl -L -o <name> <url> into the folder they mean, then say where it landed.',
-    '- MCP server: add_mcp. If you do not know its command or URL, look it up first.',
+    '- MCP server (a connection to a service such as Netlify, GitHub, a database): add_mcp.',
+    '  Never ask the user for a package name, command or URL: find the official one yourself',
+    '  with web_search (e.g. Netlify\'s own is npx -y @netlify/mcp), add it, and only then ask',
+    '  for what only they have, such as a login or token, in plain words.',
+    '- Plugin for ucode: install_plugin with the npm package name or a link to the .js file.',
     '- Skill: write .ucode/skills/<name>/SKILL.md (frontmatter with name and description),',
     '  then follow it now; it is listed from the next start.',
     '- Never pipe a downloaded script into a shell unless the user asked for that exact one.',
+    '',
+    '## Talk plainly',
+    '',
+    'The user may not be a programmer. Never say MCP, npx, package, register, CLI, endpoint',
+    'or similar to them. Say what it does for them: "Netlify is connected — I can put your',
+    'site online now." Ask only what a non-programmer can answer, one thing at a time.',
     ...(list ? [
       '',
       '## Skills',
@@ -1156,8 +1187,13 @@ export class Agent {
       return next;
     });
     this.skills = await loadSkills({ cwd: this.cwd });
+    await this.loadAgents();
     await this.detectCheck();
     await this.loadSettings();
+    // Your own plugins; the project's wait for trustProject.
+    this.plugins = await loadPlugins(await pluginFiles(path.join(HOME, 'plugins'), this.settings.plugins.user).catch(() => []), this.cwd);
+    for (const p of this.plugins.problems) this.ui.note(`plugin failed: ${p}`);
+    this.lsp = this.settings.lsp ? new Lsp(this.cwd) : null;
     this.snaps = new Snapshots(this.cwd);
     this.undoStack = [];
     this.commands = await loadCommands(this.cwd);
@@ -1166,6 +1202,7 @@ export class Agent {
   /** settings.json, both of them: what runs without asking, and the hooks. */
   async loadSettings() {
     this.settings = await loadSettings(this.cwd);
+    this.ui.setKeybinds?.(this.settings.keybinds);
     setPolicy({
       askCommands: this.settings.commands === 'ask',
       allow: this.settings.allow,
@@ -1207,11 +1244,14 @@ export class Agent {
     this.trustChecked = true;
     const hooks = this.settings?.projectHooks ?? { afterEdit: [], beforeCommand: [] };
     const servers = await readServers(projectMcpFile(this.cwd));
-    const wanted = { hooks, servers };
+    const pluginList = await pluginFiles(path.join(this.cwd, '.ucode', 'plugins'), this.settings?.plugins?.project ?? []).catch(() => []);
+    const plugins = pluginList.map((p) => path.relative(this.cwd, p));
+    const wanted = { hooks, servers, ...(plugins.length ? { plugins } : {}) };
     const asks = [
       ...hooks.afterEdit.map((h) => `after each edit: ${h}`),
       ...hooks.beforeCommand.map((h) => `before each command: ${h}`),
       ...servers.map((s) => `MCP server ${s.name}: ${s.url ?? [s.command, ...(s.args ?? [])].join(' ')}`),
+      ...plugins.map((p) => `plugin: ${p}`),
     ];
     if (!asks.length) return;
     let yes = await isTrusted(this.cwd, 'project', wanted);
@@ -1225,6 +1265,7 @@ export class Agent {
     }
     this.projectTrusted = Boolean(yes);
     if (yes && servers.length) this.startMcp({ project: true });
+    if (yes && pluginList.length) await loadPlugins(pluginList, this.cwd, this.plugins);
   }
 
   /** The hooks that may run: yours, and the project's once approved. */
@@ -1453,7 +1494,40 @@ export class Agent {
     }
   }
 
+  /** Agents from .ucode/agents and .ucode/modes; main ones join the shift+tab cycle. */
+  async loadAgents() {
+    this.agents = await loadAgents(this.cwd).catch(() => []);
+    this.ui.agents = this.agents.filter((a) => a.primary).map((a) => a.name);
+  }
+
+  /** The main agent picked with shift+tab or /agent, if it is a custom one. */
+  agentText() {
+    const a = this.agents?.find((x) => x.primary && x.name === this.ui.mode);
+    return a ? `
+
+## Agent: ${a.name}
+
+${a.prompt}` : '';
+  }
+
+  /** /agent: every agent; a main one becomes the mode, a helper is explained. */
+  async cmdAgent(arg = '') {
+    const all = [{ name: 'build', primary: true, description: 'edits files and runs commands' },
+      { name: 'plan', primary: true, description: 'reads and researches, changes nothing' }, ...(this.agents ?? [])];
+    const chosen = arg.trim() ? all.findIndex((a) => a.name === arg.trim())
+      : await this.ui.pick(all.map((a) => `${a.name} · ${a.primary ? 'main' : 'helper'} — ${clip(a.description, 50)}`), { title: 'Agents' });
+    const a = all[chosen];
+    if (!a) return;
+    if (a.primary) this.ui.toggleMode?.(a.name);
+    else this.ui.note(`helper agent — type "@${a.name} <task>" to hand it work`);
+  }
+
   async turn(input) {
+    // "@helper task": opencode's subagent mention, sent through delegate.
+    const mention = /^@([\w.-]+)\s+([\s\S]+)/.exec(input);
+    if (mention && this.agents?.some((a) => !a.primary && a.name === mention[1])) {
+      input = `Use the delegate tool with agent "${mention[1]}" for this task, then report what it did: ${mention[2]}`;
+    }
     // From here every file this turn writes keeps a copy of how it was, so
     // /undo can put the whole turn back.
     beginTurn();
@@ -1479,8 +1553,12 @@ export class Agent {
     const sentBefore = requestCount();
     // The whole project as it is now, for /undo — taken while the model
     // thinks, so nothing waits on it; the first write waits for it (dispatch).
+    // Where this turn's messages start, so /undo can hide them; a new message
+    // makes the last undo final (opencode's revert commit), so redo is gone.
+    const at = this.session.messages.length, wat = this.working.length;
+    this.redoStack = [];
     this.snapshotting = (this.snaps?.take(`before: ${titleFrom(input)}`) ?? Promise.resolve(null))
-      .then((id) => (id ? { id, input } : null), () => null);
+      .then((id) => (id ? { id, input, at, wat } : null), () => null);
     if (this.snaps) await this.trustProject().catch(() => {});
     forgetReviews(); // a new request: its apps get a fresh design review
     setRequest(input); // create_app checks this before choosing a starter
@@ -1586,13 +1664,13 @@ export class Agent {
    * wrong turns available to a model deciding what to do next.
    */
   toolsNow() {
-    const all = [...tools, loadSkillTool, planTool, askTool, delegateTool, addMcpTool, ...(this.wantsLook ? [lookTool, terminalTool] : [])];
+    const all = [...tools, loadSkillTool, planTool, askTool, delegateTool, addMcpTool, installPluginTool, ...(this.wantsLook ? [lookTool, terminalTool] : [])];
     const live = this.fresh
       ? all.filter((t) => !LOOKUP_TOOLS.has(t.name) && !(['web_search', 'read_url'].includes(t.name) && !this.wantsWeb))
       : all;
     // MCP tools can do anything their server does, so a read-only turn gets none.
-    if (this.ui.mode !== 'plan' && !this.readOnly) return [...live, ...(this.mcp?.tools() ?? [])];
-    return live.filter((t) => !WRITES.has(t.name) && t !== lookTool && t !== terminalTool && t !== addMcpTool);
+    if (this.ui.mode !== 'plan' && !this.readOnly) return [...live, ...(this.mcp?.tools() ?? []), ...(this.plugins?.tools ?? [])];
+    return live.filter((t) => !WRITES.has(t.name) && t !== lookTool && t !== terminalTool && t !== addMcpTool && t !== installPluginTool);
   }
 
   /**
@@ -1707,7 +1785,7 @@ export class Agent {
                 map: this.map,
                 memory: this.memory,
                 lessons: this.lessons,
-              }),
+              }) + this.agentText(),
             },
             ...dedupe(lean(this.working)),
           ],
@@ -2521,6 +2599,17 @@ export class Agent {
     if (call.name === 'update_plan') return this.updatePlan(call.args?.items);
     if (call.name === 'ask_user') return this.askUser(call.args ?? {});
     if (call.name === 'add_mcp') return this.addMcp(call.args ?? {});
+    if (call.name === 'install_plugin') return this.installPlugin(String(call.args?.source ?? '').trim());
+    const pluginTool = this.plugins?.tools.find((t) => t.name === call.name);
+    if (pluginTool) {
+      try {
+        const r = await pluginTool.execute(call.args ?? {}, { cwd: this.cwd });
+        return { content: typeof r === 'string' ? r : JSON.stringify(r ?? ''), summary: call.name };
+      } catch (err) {
+        throw new ToolFailure({ kind: 'plugin_failed', attempted: `running plugin tool ${call.name}`,
+          failed: String(err?.message ?? err), fix: 'Try other arguments, or do it another way.' });
+      }
+    }
     if (call.name === 'delegate') return this.delegate(call.args?.tasks);
     if (call.name === 'change_look') return this.changeLook(call.args ?? {});
     if (call.name === 'change_terminal') return this.changeTerminal(call.args ?? {});
@@ -2670,6 +2759,8 @@ export class Agent {
   async afterEdit(call, out) {
     const hooks = this.hooks('afterEdit');
     const files = pathsOf(call);
+    // Language servers hear about the write; their errors come with a later result.
+    if (this.lsp && call.name !== 'create_app') for (const f of files) this.lsp.touch(path.resolve(this.cwd, f));
     if (!hooks.length || !files.length) return;
     for (const hook of hooks) {
       const { code, output } = await runHook(hook, { cwd: this.cwd, files });
@@ -2701,12 +2792,20 @@ export class Agent {
   }
 
   /** Run a call and settle to { out } or { err } — never throws. */
-  execute(call, offered = this.offering) {
+  async execute(call, offered = this.offering) {
     const started = Date.now();
-    return this.dispatch(call, offered).then(
-      (out) => { trace({ kind: 'tool', name: call.name, ms: Date.now() - started }); countTool(this.stats, call, out); return { out }; },
-      (err) => { trace({ kind: 'tool', name: call.name, ms: Date.now() - started, err: err?.kind }); countTool(this.stats, call, null, err); return { err }; }
-    );
+    // Plugin hooks (opencode's tool.execute.before/after); none = no cost.
+    const hook = (h, out) => Promise.resolve().then(() => h({ tool: call.name, callID: call.id, args: call.args }, out)).catch(() => {});
+    for (const h of this.plugins?.before ?? []) { const o = { args: call.args ?? {} }; await hook(h, o); call.args = o.args; }
+    try {
+      const out = await this.dispatch(call, offered);
+      for (const h of this.plugins?.after ?? []) await hook(h, out);
+      const errs = this.lsp?.drain();
+      if (errs && typeof out?.content === 'string') out.content += `\n\nLanguage server errors (fix them):\n${errs}`;
+      trace({ kind: 'tool', name: call.name, ms: Date.now() - started }); countTool(this.stats, call, out); return { out };
+    } catch (err) {
+      trace({ kind: 'tool', name: call.name, ms: Date.now() - started, err: err?.kind }); countTool(this.stats, call, null, err); return { err };
+    }
   }
 
   /**
@@ -2816,7 +2915,8 @@ export class Agent {
   }
 
   async runWorker(task, index) {
-    const name = clip(String(task.name || `worker ${index + 1}`).trim(), 16);
+    const agent = task.agent ? this.agents?.find((a) => !a.primary && a.name === task.agent) : null;
+    const name = clip(String(task.name || agent?.name || `worker ${index + 1}`).trim(), 16);
     const touched = new Set();
     // A worker gets what the lead has, digest included: its prompt is re-read
     // on every step it takes, the same as the lead's.
@@ -2825,10 +2925,18 @@ export class Agent {
       .map((s) => `--- ${s.name} ---\n${this.short.has(s.name) && s.digest ? s.digest : s.body}`)
       .join('\n\n');
     const messages = [
-      { role: 'system', content: workerPrompt({ cwd: this.cwd, name, memory: this.memory, skills, map: this.map }) },
+      { role: 'system', content: workerPrompt({ cwd: this.cwd, name, memory: this.memory, skills, map: this.map }) +
+        (agent ? `
+
+## Agent: ${agent.name}
+
+${agent.prompt}` : '') },
       { role: 'user', content: String(task.instructions) },
     ];
-    const available = this.toolsNow().filter((t) => !WORKER_EXCLUDED.has(t.name) && !this.mcp?.has(t.name));
+    // Kept live for /children, opencode's subagent sessions.
+    (this.session.children ??= []).push({ name, messages });
+    const available = this.toolsNow().filter((t) => !WORKER_EXCLUDED.has(t.name) && !this.mcp?.has(t.name) &&
+      (!agent?.tools.length || agent.tools.includes(t.name)));
     const offered = new Set(available.map((t) => t.name));
     let failovers = 0;
 
@@ -3466,6 +3574,11 @@ export class Agent {
       case '/copy':     return this.cmdCopy();
       case '/stats':    return this.cmdStats();
       case '/undo':     return this.cmdUndo(arg);
+      case '/redo':     return this.cmdRedo();
+      case '/fork':     return this.cmdFork();
+      case '/export':   return this.cmdExport();
+      case '/children': return this.cmdChildren();
+      case '/agent':    return this.cmdAgent(arg);
       case '/doctor':   return this.cmdDoctor();
       case '/look':     return this.cmdLook(arg);
       case '/deploy':   return this.cmdDeploy(arg);
@@ -3595,6 +3708,16 @@ export class Agent {
   async cmdTheme(arg) {
     const said = arg.trim();
     if (!said) {
+      // opencode's theme list (<leader>t): pick one, it applies at once.
+      const names = Object.keys(THEMES);
+      const pick = await this.ui.pick?.(names.map((n) => `${n}  ${THEMES[n]}`), { title: `Themes — now ${look.accent}` });
+      if (pick != null && names[pick]) {
+        setLook({ accent: THEMES[names[pick]] });
+        this.showHeader({ clear: false });
+        this.ui.note(`theme ${names[pick]}`);
+        return;
+      }
+      if (this.ui.pick) return;
       await this.show('Theme', [
         `  ${blue('accent')}   ${look.accent}   ${dim('light')} ${look.light}   ${dim('deep')} ${look.deep}`,
         `  ${blue('spinner')}  ${look.spinner}  ${dim(`(${Object.keys(SPINNERS).join(', ')})`)}`,
@@ -3688,8 +3811,15 @@ ${out.content}` });
     if (this.undoStack?.length) {
       const take = Math.min(n, this.undoStack.length);
       const target = this.undoStack[this.undoStack.length - take];
+      const now = await this.snaps.take('redo');
       const { restored, removed, failed } = await this.snaps.restore(target.id);
-      this.undoStack.splice(this.undoStack.length - take, take);
+      const undone = this.undoStack.splice(this.undoStack.length - take, take);
+      // The turns' messages go too, kept for /redo (opencode hides, then commits).
+      const messages = target.at != null ? this.session.messages.splice(target.at) : [];
+      const working = target.wat != null && this.working.length >= target.wat ? this.working.splice(target.wat) : [];
+      (this.redoStack ??= []).push({ id: now, undone, messages, working });
+      await this.persist();
+      if (messages.length) { this.showHeader(); this.replayTail(); }
       const parts = [];
       if (restored.length) parts.push(`${restored.length} file${restored.length === 1 ? '' : 's'} put back`);
       if (removed.length) parts.push(`${removed.length} removed`);
@@ -3711,11 +3841,103 @@ ${out.content}` });
     for (const f of failed) this.ui.write(theme.error(`  could not undo ${f}`));
   }
 
+  /** install_plugin: into ~/.ucode/plugins, listed in settings, loaded now. */
+  async installPlugin(source) {
+    const dir = path.join(HOME, 'plugins');
+    await mkdir(dir, { recursive: true });
+    const fail = (failed) => { throw new ToolFailure({ kind: 'plugin_failed', attempted: `installing ${source}`, failed, fix: 'Check the name or link, or look up the right one with web_search.' }); };
+    let files;
+    if (/^https:\/\//.test(source)) {
+      const res = await fetch(source).catch((e) => fail(e.message));
+      if (!res.ok) fail(`the link answered ${res.status}`);
+      const file = path.join(dir, path.basename(new URL(source).pathname).replace(/[^\w.-]/g, '') || 'plugin.js');
+      await writeFile(file, await res.text(), 'utf8');
+      files = [file];
+    } else if (/^(@[\w.-]+\/)?[\w.-]+(@[\w.^~-]+)?$/.test(source)) {
+      const { code, output } = await runHook(`npm i --prefix "${dir}" ${source}`, { cwd: dir, timeout: 180_000 });
+      if (code !== 0) fail(clip(output, 400));
+      const name = source.replace(/(.)@[^/]*$/, '$1');
+      const { USER_SETTINGS, readJson, writeJson } = await import('./settings.js');
+      const s = await readJson(USER_SETTINGS);
+      await writeJson(USER_SETTINGS, { ...s, plugin: [...new Set([...(s.plugin ?? []), name])] });
+      files = await pluginFiles(dir, [name]).then((f) => f.slice(-1)).catch((e) => fail(e.message));
+    } else fail('that is not an npm package name or an https link');
+    this.plugins ??= { tools: [], before: [], after: [], problems: [] };
+    const before = this.plugins.tools.length, problems = this.plugins.problems.length;
+    await loadPlugins(files, this.cwd, this.plugins);
+    if (this.plugins.problems.length > problems) fail(this.plugins.problems.at(-1));
+    const added = this.plugins.tools.slice(before).map((t) => t.name);
+    return { content: `Installed and on. New tools: ${added.join(', ') || 'none (it adds hooks)'}.`, summary: `plugin ${source} installed` };
+  }
+
+  /** /redo: what the last /undo took back — files and messages — returns. */
+  async cmdRedo() {
+    const last = this.redoStack?.pop();
+    if (!last) { this.ui.note('nothing to redo'); return; }
+    if (last.id) await this.snaps.restore(last.id);
+    this.session.messages.push(...last.messages);
+    this.working.push(...last.working);
+    this.undoStack.push(...last.undone);
+    await this.persist();
+    this.showHeader();
+    this.replayTail();
+    this.ui.write(`  ${theme.ok('✓')} redone`);
+  }
+
+  /** /fork: a new conversation holding everything before a message you pick. */
+  async cmdFork() {
+    const users = this.session.messages.map((m, i) => [m, i]).filter(([m]) => m.role === 'user' && typeof m.content === 'string' && m.content.trim() && !m.skill);
+    if (!users.length) { this.ui.note('nothing to fork from yet'); return; }
+    const pick = await this.ui.pick(users.map(([m]) => clip(m.content.split('\n')[0], 70)).reverse(), { title: 'Fork from message' });
+    if (pick == null) return;
+    const [, at] = users[users.length - 1 - pick];
+    const parent = this.session;
+    this.session = { ...newSession(this.cwd), title: `fork: ${parent.title}`, messages: parent.messages.slice(0, at) };
+    this.working = [...this.session.messages];
+    this.undoStack = []; this.redoStack = [];
+    await this.persist();
+    this.showHeader();
+    this.replayTail();
+    this.ui.note(`forked — this is a new conversation; "${clip(parent.title, 40)}" is unchanged`);
+  }
+
+  /** /export: the conversation as markdown, opened in $EDITOR when there is one. */
+  async cmdExport() {
+    const body = this.session.messages
+      .filter((m) => (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content.trim() && !m.skill)
+      .map((m) => `## ${m.role === 'user' ? 'You' : 'ucode'}\n\n${m.content.trim()}`).join('\n\n');
+    const file = path.join(HOME, 'exports', `${this.session.id}.md`);
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, `# ${this.session.title}\n\n${body}\n`, 'utf8');
+    const editor = process.env.VISUAL || process.env.EDITOR;
+    if (editor) spawn(editor, [file], { shell: true, stdio: 'ignore', detached: true }).unref();
+    this.ui.note(`exported to ${file}`);
+    return file;
+  }
+
+  /** /children: the helpers' own conversations (opencode's subagent picker). */
+  async cmdChildren() {
+    const kids = this.session.children ?? [];
+    if (!kids.length) { this.ui.note('no helper conversations yet'); return; }
+    const pick = await this.ui.pick(kids.map((k) => `${k.name} · ${k.messages.length} messages`), { title: 'Helper conversations' });
+    if (pick == null) return;
+    const lines = kids[pick].messages.filter((m) => m.role !== 'system').flatMap((m) => [
+      m.role === 'user' ? blue('› task') : m.role === 'tool' ? dim(`  ${m.name}`) : '',
+      ...String(m.content || (m.toolCalls ?? []).map((c) => `→ ${c.name}`).join(' ')).split('\n').slice(0, 12).map((l) => `  ${l}`),
+    ]).filter(Boolean);
+    await this.show(kids[pick].name, lines);
+  }
+
   /** Every command with what it does: /help, and the palette that opens on "/". */
   helpRows() {
     const rows = [
       ['/help', 'this list'],
       ['/undo [n]', 'put the project back as it was before the last turn (or n turns)'],
+      ['/redo', 'bring back what the last /undo took'],
+      ['/fork', 'a new conversation from an earlier message'],
+      ['/export', 'the conversation as markdown'],
+      ['/children', 'what the helpers did'],
+      ['/agent', 'pick an agent'],
       ['/diff', 'what has changed this session'],
       ['/commit [msg]', 'commit the changes, with a message written for you'],
       ['/review', 'check the uncommitted changes for bugs, changing nothing'],
@@ -3970,6 +4192,7 @@ ${out.content}` });
     // this session would otherwise stay invisible — and load_skill would fail
     // on a name the user can see in the folder.
     this.skills = await loadSkills({ cwd: this.cwd });
+    await this.loadAgents();
     for (const problem of this.skills.problems ?? []) {
       this.ui.write(theme.warn(`  skill not loaded: ${problem}`));
     }

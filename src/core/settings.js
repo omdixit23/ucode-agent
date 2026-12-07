@@ -58,6 +58,9 @@ export async function loadSettings(cwd, { userFile = USER_SETTINGS } = {}) {
     allow: [...new Set([...list(user.allow), ...list(project.allow)])],
     hooks: { afterEdit: hooks(user, 'afterEdit'), beforeCommand: hooks(user, 'beforeCommand') },
     projectHooks: { afterEdit: hooks(project, 'afterEdit'), beforeCommand: hooks(project, 'beforeCommand') },
+    keybinds: { ...user.keybinds, ...project.keybinds },
+    lsp: (project.lsp ?? user.lsp) !== false,
+    plugins: { user: list(user.plugin), project: list(project.plugin) },
   };
 }
 

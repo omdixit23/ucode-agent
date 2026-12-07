@@ -33,6 +33,7 @@
  * and beside either of them, an optional DIGEST.md.
  */
 
+import os from 'node:os';
 import { promises as fs } from 'node:fs';
 import path, { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -78,6 +79,7 @@ export function parseSkill(text, source) {
         .filter(Boolean),
       body: match[2].trim(),
       source,
+      meta,
     },
   };
 }
@@ -187,4 +189,39 @@ export function skillMessage(skill, { automatic = false, short = false } = {}) {
     skill: skill.name,
     short: Boolean(digest),
   };
+}
+
+/**
+ * Agents, the opencode way: helpers in agent(s)/ (any depth), main agents in
+ * mode(s)/ (top level), under ~/.ucode and <project>/.ucode (the project wins).
+ * Frontmatter: description (required), tools (comma list), mode. A "model" is
+ * ignored on purpose: which model answers stays hidden.
+ */
+export async function loadAgents(cwd = process.cwd()) {
+  const found = new Map();
+  const md = async (dir, deep) => {
+    const out = [];
+    for (const e of await fs.readdir(dir, { withFileTypes: true }).catch(() => [])) {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory() && deep) out.push(...(await md(p, deep)));
+      else if (e.name.endsWith('.md')) out.push(p);
+    }
+    return out;
+  };
+  for (const base of [path.join(os.homedir(), '.ucode'), path.join(cwd, '.ucode')]) {
+    for (const [sub, primary] of [['agent', false], ['agents', false], ['mode', true], ['modes', true]]) {
+      for (const file of await md(path.join(base, sub), !primary)) {
+        const text = await fs.readFile(file, 'utf8').catch(() => '');
+        const name = path.basename(file, '.md');
+        const front = text.startsWith('---') ? text.replace(/^---\r?\n/, `---\nname: ${name}\n`)
+          : `---\nname: ${name}\ndescription: ${name}\n---\n${text}`;
+        const { skill } = parseSkill(front, file);
+        if (!skill) continue;
+        const tools = (skill.meta.tools ?? '').split(',').map((t) => t.trim()).filter(Boolean);
+        found.set(name, { name, description: skill.description, prompt: skill.body, tools,
+          primary: skill.meta.mode ? skill.meta.mode === 'primary' : primary });
+      }
+    }
+  }
+  return [...found.values()];
 }

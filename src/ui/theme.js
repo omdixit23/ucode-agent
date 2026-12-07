@@ -130,7 +130,7 @@ export let SELECTED = chalk.bgHex('#4d8dff').hex('#0b1220');
 export let PLAN_CHIP = chalk.bgHex('#24344f').hex('#8fbcff').bold;
 
 export const modeChip = (mode) =>
-  mode === 'plan' ? PLAN_CHIP(' PLAN ') : BUILD_CHIP(' BUILD ');
+  mode === 'plan' ? PLAN_CHIP(' PLAN ') : BUILD_CHIP(` ${mode && mode !== 'build' ? String(mode).toUpperCase() : 'BUILD'} `);
 
 /** The "+ file" button beside the mode chip, in the quieter of the two chip styles. */
 export let ADD_CHIP = PLAN_CHIP(' + file ');
@@ -961,8 +961,10 @@ export function applyLook(wanted = {}) {
   theme.deep = deep;
   GRADIENT_TOP = hexRGB(light);
   GRADIENT_BOTTOM = hexRGB(deepHex);
-  BUILD_CHIP = chalk.bgHex(accent).hex('#0b1220').bold;
-  SELECTED = chalk.bgHex(accent).hex('#0b1220');
+  // A theme's own colour on a whole chip or row is loud; it gets a softer fill.
+  const fill = own ? mixHex(accent, '#1b2130', 0.35) : accent;
+  BUILD_CHIP = chalk.bgHex(fill).hex('#0b1220').bold;
+  SELECTED = chalk.bgHex(fill).hex('#0b1220');
   PLAN_CHIP = chalk.bgHex(mixHex(deepHex, '#0b1220', 0.65)).hex(light).bold;
   ADD_CHIP = PLAN_CHIP(' + file ');
   SPINNER = SPINNERS[spinner];
