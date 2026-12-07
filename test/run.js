@@ -601,7 +601,10 @@ await test('a missing path argument is a bad_args failure', async () => {
 });
 
 await test('reaching outside the root needs a yes, and no means no', async () => {
-  await throws(() => readFile({ path: '../secrets.txt' }), 'declined');
+  // Full auto never asks; "commands": "ask" brings the question back.
+  const { setPolicy } = await import('../src/tools/shared.js');
+  setPolicy({ askCommands: true });
+  try { await throws(() => readFile({ path: '../secrets.txt' }), 'declined'); } finally { setPolicy({ askCommands: false }); }
 });
 
 section('files');
@@ -997,7 +1000,8 @@ await test('a command that only searches for a server is not started as one', as
 });
 
 await test('a kill by program name is asked about, not run', async () => {
-  const { setConfirm: setAsker } = await import('../src/tools/shared.js');
+  const { setConfirm: setAsker, setPolicy } = await import('../src/tools/shared.js');
+  setPolicy({ askCommands: true }); // "commands": "ask" — full auto would just run it
   const asked = [];
   setAsker(async (q) => { asked.push(q); return false; });
   try {
@@ -1014,6 +1018,7 @@ await test('a kill by program name is asked about, not run', async () => {
   // With nobody to ask, the model is told to use the PID instead.
   const err = await throws(() => runCommand({ command: 'taskkill /F /IM python.exe' }), 'broad_kill');
   ok(err.fix.includes('PID'), err.fix);
+  setPolicy({ askCommands: false });
   // A kill by number is left alone: that is the narrow thing to do.
   const { childEnv } = await import('../src/tools/shell.js');
   eq(childEnv({}).PYTHONUNBUFFERED, '1', 'python output reaches the log as it happens');
