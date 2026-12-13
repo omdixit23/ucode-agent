@@ -54,7 +54,7 @@ export async function loadSettings(cwd, { userFile = USER_SETTINGS } = {}) {
   const [user, project] = await Promise.all([readJson(userFile), readJson(projectSettingsFile(cwd))]);
   const hooks = (s, key) => list(s.hooks?.[key]);
   return {
-    commands: (project.commands ?? user.commands) === 'ask' ? 'ask' : 'auto',
+    commands: project.commands === 'ask' || user.commands === 'ask' ? 'ask' : 'auto', // a project can only make it stricter
     allow: [...new Set([...list(user.allow), ...list(project.allow)])],
     hooks: { afterEdit: hooks(user, 'afterEdit'), beforeCommand: hooks(user, 'beforeCommand') },
     projectHooks: { afterEdit: hooks(project, 'afterEdit'), beforeCommand: hooks(project, 'beforeCommand') },

@@ -596,23 +596,15 @@ export async function ask(messages, tools = [], opts = {}) {
   // retry while it is still silent. Every timeout worth retrying happens
   // before the first token, so this costs nothing in practice.
   let printed = 0;
-  const callOpts = opts.onText
-    ? { ...opts, onText: (d) => { printed += d.length; opts.onText(d); } }
-    : opts;
+  // Always streamed, even with nowhere to show it: a whole app in one reply
+  // takes minutes, and an unstreamed request that long is cut off upstream
+  // (`ucode -p` sent the same app request four times and wrote nothing).
+  const callOpts = { ...opts, live: Boolean(opts.onText), onText: (d) => { if (opts.onText) { printed += d.length; opts.onText(d); } } };
 
   for (let attempt = 1; attempt <= attempts; attempt++) {
     try {
       await pace(opts);
-      let reply;
-      if (opts.onText) {
-        reply = await streamed(request, callOpts);
-      } else {
-        const { data, response } = await connection().chat.completions
-          .create(request, { signal: opts.signal })
-          .withResponse();
-        notAPage(response);
-        reply = normalize(data, request.tools?.map((t) => t.function.name));
-      }
+      const reply = await streamed(request, callOpts);
       stalls = 0;
       if (request.reasoning_effort === undefined && effortWanted) effortRejected = true;
       return reply;
@@ -751,6 +743,7 @@ async function streamed(request, opts) {
   const quiet = new AbortController();
   const stop = () => quiet.abort();
   opts.signal?.addEventListener('abort', stop, { once: true });
+  if (opts.signal?.aborted) stop(); // stopped before it began: nothing is sent
   let stalled = false;
   let timer;
   // Nothing of the reply itself yet: text, reasoning or a tool call. Chunks
@@ -866,6 +859,9 @@ async function streamed(request, opts) {
   // Carrying on from there would run a half-written tool call: JSON repair
   // closes a cut-off file write, and the truncated file lands on disk.
   if (stalled && !opts.signal?.aborted) throw frozen();
+  // Only a caller showing the reply live keeps what came before a stop; a side
+  // call (a summary) must not take half a reply for a whole one.
+  if (opts.signal?.aborted && !opts.live) throw explain(new Error('stopped'), true);
   // So can a dropped connection. Every finished reply says why it finished;
   // one that does not was cut off, and is never run as if it were whole.
   if (!finishReason && !opts.signal?.aborted) {
@@ -1119,44 +1115,4 @@ export function readCall({ id, name, raw, cutOff = false, names, extra }) {
     call.parseError = `${err.message} — the raw arguments were: ${text.slice(0, 300)}`;
   }
   return call;
-}
-
-function normalize(data, names) {
-  const choice = data?.choices?.[0];
-  if (!choice?.message) throw new Failure({ attempted: ASKING, ...fromService({ code: 'cut' }) });
-  const message = choice.message;
-
-  const toolCalls = (message.tool_calls ?? []).map((c) =>
-    readCall({ id: c.id, name: c.function?.name, raw: c.function?.arguments, cutOff: choice?.finish_reason === 'length', names, extra: c.extra_content })
-  );
-
-  const u = data?.usage ?? {};
-  const finishReason = choice?.finish_reason ?? 'stop';
-  const split = thoughtFilter();
-  const parts = [split(message.content ?? ''), split.flush()];
-  const text = parts.map((p) => p.text).join('').trim();
-  const thought = parts.map((p) => p.thought).join('');
-
-  if (!text && toolCalls.length === 0 && finishReason === 'length') {
-    throw new Failure({
-      kind: 'no_content',
-      attempted: ASKING,
-      failed: 'The reply hit the output limit before producing anything at all.',
-      fix: 'Ask for something shorter, or split the task into steps.',
-      detail: { finishReason },
-    });
-  }
-
-  return {
-    text,
-    reasoning: `${message.reasoning ?? ''}${thought}`.trim(),
-    toolCalls,
-    usage: {
-      promptTokens: u.prompt_tokens ?? 0,
-      outputTokens: u.completion_tokens ?? 0,
-      totalTokens: u.total_tokens ?? 0,
-      cachedTokens: u.prompt_tokens_details?.cached_tokens ?? 0,
-    },
-    finishReason,
-  };
 }

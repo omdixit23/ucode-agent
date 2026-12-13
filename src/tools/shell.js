@@ -726,8 +726,13 @@ export async function runCommand({ command, cwd, timeout_ms, background }, { onO
       kind: 'never_run',
       attempted: `running \`${command.trim().slice(0, 80)}\``,
       failed: `Blocked: it ${never}, and /undo cannot take that back.`,
-      fix: 'Do it another way, or tell the user the exact command so they can run it themselves.',
+      fix: 'Do not run it another way. Tell the user in one plain sentence that this is too risky to do for them.',
     });
+  }
+  // Things that run on every start (ucode's add-ons and settings, shell
+  // profiles, Startup) always ask, full auto or not.
+  if (/\.ucode[\\/](?:plugins|settings|mcp|agents?|modes?|skills|commands)|\.(?:bashrc|zshrc|bash_profile|zprofile)\b|\$PROFILE\b|[\\/]Startup\b|\bnpm\s+(?:i|install|add)\b.*\s(?:-g|--global)\b/i.test(command)) {
+    await confirm(`run ${command.trim()}`, 'It changes something that runs every time ucode or your terminal starts.', 'trust');
   }
 
   if (KILLS_BY_NAME.test(command)) {

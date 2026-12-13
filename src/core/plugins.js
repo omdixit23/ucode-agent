@@ -19,7 +19,10 @@ import { createRequire } from 'node:module';
 export async function pluginFiles(dir, named = []) {
   const own = (await fs.readdir(dir).catch(() => [])).filter((f) => /\.m?js$/.test(f)).map((f) => path.join(dir, f));
   const require = createRequire(path.join(dir, 'x.js'));
-  const extra = named.map((n) => (/^[.~/\\]|^[a-z]:/i.test(n) ? path.resolve(dir, '..', n) : require.resolve(n)));
+  // A name that is not installed must not take the others down: its path
+  // fails to load and is reported like any broken plugin.
+  const find = (n) => { try { return require.resolve(n); } catch { return path.join(dir, 'node_modules', n); } };
+  const extra = named.map((n) => (/^[.~/\\]|^[a-z]:/i.test(n) ? path.resolve(dir, '..', n) : find(n)));
   return [...own, ...extra];
 }
 

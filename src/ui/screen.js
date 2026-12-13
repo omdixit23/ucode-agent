@@ -1104,6 +1104,8 @@ export class Screen {
       return ctrl ? String.fromCharCode(ctrl[1].charCodeAt(0) - 96) : k.length === 1 ? k : null;
     };
     this.leaderKey = seq(String(all.leader ?? 'ctrl+x'));
+    // A letter as the leader would eat that letter from every message.
+    if (!this.leaderKey || (this.leaderKey >= ' ' && !this.leaderKey.startsWith(ESC))) this.leaderKey = '\x18';
     this.binds = Object.entries(all).filter(([a]) => a !== 'leader').flatMap(([action, spec]) =>
       String(spec ?? 'none').split(',').filter((k) => k.trim() !== 'none').map((k) => {
         const leader = k.trim().startsWith('<leader>');
@@ -1114,9 +1116,11 @@ export class Screen {
   /** A keybind's action: a slash command, sent as if typed, or the agent cycle. */
   runBind(action) {
     if (action === 'agent_cycle') { this.toggleMode(); return; }
+    const [draft, at] = [this.buffer, this.cursor]; // what you were typing stays
     this.buffer = BIND_COMMANDS[action];
     this.cursor = this.buffer.length;
     this.onKey('\r');
+    if (draft) { this.buffer = draft; this.cursor = at; this.render(); }
   }
 
   /** build → plan → each main agent from .ucode/modes (opencode's agent_cycle). */
@@ -1698,16 +1702,17 @@ export class Screen {
 
     // Keybinds: the leader, then a key; or a direct key such as shift+tab.
     if (!this.binds) this.setKeybinds();
-    if (this.leaderOn) {
+    if (this.asking) this.leaderOn = false; // a question is open: keys answer it or type
+    else if (this.leaderOn) {
       this.leaderOn = false;
       const hit = this.binds.find((b) => b.leader && b.key === key);
       if (hit) this.runBind(hit.action);
       else this.render();
       return;
     }
-    if (key === this.leaderKey) { this.leaderOn = true; this.flash('ctrl+x — then u undo · r redo · x export · n new · l sessions · t themes · a agents · ↓ helpers · q quit'); return; }
+    if (!this.asking && key === this.leaderKey) { this.leaderOn = true; this.flash('ctrl+x — then u undo · r redo · x export · n new · l sessions · t themes · a agents · ↓ helpers · q quit'); return; }
     const direct = this.binds.find((b) => !b.leader && b.key === key);
-    if (direct && (direct.key.startsWith(ESC) || direct.key < ' ') && direct.key !== '\r') { this.runBind(direct.action); return; }
+    if (!this.asking && direct && (direct.key.startsWith(ESC) || direct.key < ' ') && direct.key !== '\r') { this.runBind(direct.action); return; }
 
     switch (key) {
       case '\r':

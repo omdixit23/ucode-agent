@@ -10,6 +10,7 @@
 
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { ToolFailure, Declined } from '../core/failure.js';
 import { isAllowed, commandKey } from '../core/settings.js';
 
@@ -135,16 +136,60 @@ export const requestText = () => request;
 
 /**
  * What full auto still never does: wipe a home folder or drive, force-push,
- * format a disk, or pipe a download into a shell the user did not name.
+ * format a disk, or run a downloaded script the user did not name. Checked
+ * per piece of a chained command, with $HOME and its spellings made `~`.
  */
+const HOME_VARS = /\$\{?HOME\}?|\$env:USERPROFILE|%USERPROFILE%/gi;
+const DOWNLOAD = /\b(?:curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod|DownloadString)\b/i;
+const RUNNER = /^(?:sudo\s+(?:-\S+\s+)*)?(?:\S*[\\/])?(?:(?:ba|z|da|k|fi)?sh|python\d*|perl|ruby|node|iex|Invoke-Expression|pwsh|powershell)\b/i;
+
+/** A drive or filesystem root, a home folder, or (after `cd` to one) everything in it. */
+function wideTarget(arg, inWide) {
+  if (inWide && /^["']?(?:\*|\.|\.[\\/]\*)["']?$/.test(arg)) return true;
+  const home = os.homedir().replace(/\\/g, '/').toLowerCase();
+  const a = arg.replace(/^["']|["']$/g, '').replace(/\\/g, '/').toLowerCase().replace(/\/(?:\*|\.)?$/, '') || '/';
+  return a === '/' || a === '/*' || a === '~' || a === home || /^[a-z]:$/.test(a) ||
+    /^(?:\/home|\/users|[a-z]:\/users|\/etc|\/usr|\/bin|\/boot|\/var|[a-z]:\/windows)$/.test(a);
+}
+
 export function neverRun(command) {
-  const c = String(command);
-  if (/\b(?:rm|Remove-Item|rd|rmdir)\b[^|;&]*\s["']?(?:\/|~|\$HOME|\$env:USERPROFILE|%USERPROFILE%|[a-z]:[\\/]?)["']?(?:\s|$)/i.test(c)) return 'deletes a home folder or a whole drive';
-  if (/\bgit\s+push\b[^|;&]*(?:--force\b|--force-with-lease\b|\s-f\b)/i.test(c)) return 'force-pushes over the remote history';
-  if (/\b(?:mkfs|diskpart|format\s+[a-z]:)/i.test(c)) return 'formats a disk';
-  const pipe = /\b(?:curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b[^|]*\|\s*(?:sudo\s+)?(?:ba|z)?sh\b|\|\s*iex\b/i.test(c);
-  const url = c.match(/https?:\/\/[^\s'"|]+/)?.[0];
-  if (pipe && !(url && request.includes(url))) return 'pipes a downloaded script into a shell';
+  const c = String(command).replace(HOME_VARS, '~');
+  const url = c.match(/https?:\/\/[^\s'"|)]+/)?.[0];
+  const named = Boolean(url && request.includes(url));
+  let inWide = false;
+  for (const piece of c.split(/\s*(?:&&|\|\||;|\r?\n)\s*/)) {
+    if (!named && DOWNLOAD.test(piece)) {
+      const piped = piece.split('|').slice(1).some((p) => RUNNER.test(p.trim()));
+      const inline = /(?:<\(|\$\(|`)\s*(?:curl|wget)\b/i.test(piece) && RUNNER.test(piece);
+      if (piped || inline || /\b(?:iex|Invoke-Expression)\b/i.test(piece)) return 'runs a downloaded script';
+    }
+    // Every place a command can start: after a pipe, &, bracket or then/do,
+    // and inside a wrapper such as bash -c "…", cmd /c, xargs or env.
+    for (const sub of piece.split(/[|&(){}]|\b(?:then|do|else)\b/)) {
+      const why = checkOne(sub, inWide);
+      if (why === 'cd-wide') inWide = true;
+      else if (why === 'cd') inWide = false;
+      else if (why) return why;
+    }
+  }
+  return null;
+}
+
+const WRAPPER = /^(?:(?:sudo|xargs|env|time|nohup|exec|command|start)\s+(?:-\S+\s+)*|(?:\S*[\\/])?(?:ba|z|da)?sh\s+(?:-\S+\s+)*-c\s+|(?:cmd(?:\.exe)?)\s+\/[ck]\s+|(?:powershell|pwsh)(?:\.exe)?\s+(?:-\S+\s+)*?-(?:c|command)\s+)["']?/i;
+
+/** One simple command: its reason to be blocked, 'cd'/'cd-wide' for a cd, or null. */
+function checkOne(sub, inWide) {
+    let seg = sub.trim();
+    for (let prev = ''; prev !== seg;) { prev = seg; seg = seg.replace(WRAPPER, '').trim(); }
+    const words = seg.split(/\s+/);
+    const cmd = (words[0] ?? '').toLowerCase();
+    const args = words.slice(1).filter((w) => !/^-|^\/[a-z]$/i.test(w));
+    if (/^(?:cd|set-location|sl|chdir|pushd)$/.test(cmd)) return wideTarget(args[0] ?? '~', false) ? 'cd-wide' : 'cd';
+    if (/^(?:rm|remove-item|ri|rd|rmdir|del|erase)$/.test(cmd) && args.some((w) => wideTarget(w, inWide))) return 'deletes a home folder or a whole drive';
+    if (cmd === 'find' && wideTarget(words[1] ?? '.', inWide) && /\s-(?:delete\b|exec\s+rm\b)/.test(seg)) return 'deletes a home folder or a whole drive';
+    const push = seg.match(/\bgit\b.*?\bpush\b(.*)/i);
+    if (push && /\s(?:--force(?:-with-lease|-if-includes)?\b|-[a-z]*f[a-z]*\b|\+\S)/i.test(` ${push[1]}`)) return 'force-pushes over the remote history';
+    if (/^(?:mkfs\S*|diskpart|format-volume|clear-disk|initialize-disk)$/.test(cmd) || /^format\s+[a-z]:/i.test(seg) || (cmd === 'dd' && /\sof=\/dev\//.test(seg))) return 'formats a disk';
   return null;
 }
 
@@ -207,8 +252,20 @@ export function resolveIn(input, tool, argName = 'path') {
 
 /** Reaching outside the folder ucode was started in always needs a yes. */
 export async function guard(target, action) {
-  if (target.inside) return;
-  await confirm(action, `${target.abs}\nThat is outside this session's root (${root}).`, 'outside');
+  // ucode's own settings and add-ons, and shell start-up files, run code on
+  // every launch: changing one always asks, full auto or not, even from ~.
+  const risk = /^(?:read|list|search) /.test(action) || !startsCode(target.abs) ? 'outside' : 'trust';
+  if (target.inside && risk !== 'trust') return;
+  await confirm(action, `${target.abs}\nThat is outside this session's root (${root}).`, risk);
+}
+
+/** A file that runs code later, on its own: ~/.ucode, shell profiles, Startup. */
+export function startsCode(abs) {
+  const p = path.resolve(abs).replace(/\\/g, '/').toLowerCase();
+  const home = os.homedir().replace(/\\/g, '/').toLowerCase();
+  return p.startsWith(`${home}/.ucode/`) || p === `${home}/.ucode` ||
+    /\/\.(?:bashrc|zshrc|profile|bash_profile|zprofile|config\/fish)\b/.test(p) ||
+    /\/documents\/(?:windows)?powershell\//.test(p) || /\/start menu\/programs\/startup\//.test(p);
 }
 
 // ---------------------------------------------------------------------------

@@ -17,6 +17,7 @@ import os from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { appendFileSync, existsSync, statSync } from 'node:fs';
 import { readFile, readdir, access, mkdir, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { testRunnerFor, relatedCommand, summariseFailures } from './tests.js';
 import { LogWatch } from './livelog.js';
 import { checkHtml } from './htmlcheck.js';
@@ -1034,7 +1035,12 @@ function systemPrompt({ cwd, skills, mode, check, map, memory, lessons }) {
     '- MCP server (a connection to a service such as Netlify, GitHub, a database): add_mcp.',
     '  Never ask the user for a package name, command or URL: find the official one yourself',
     '  with web_search (e.g. Netlify\'s own is npx -y @netlify/mcp), add it, and only then ask',
-    '  for what only they have, such as a login or token, in plain words.',
+    '  for what only they have, such as a login or token, in plain words. Asked to "connect"',
+    '  to or "see" a service (GitHub issues, Notion, a database), never say you cannot:',
+    '  offer to set up its add-on (GitHub\'s own is npx -y @modelcontextprotocol/server-github)',
+    '  and do it on a yes.',
+    '- Before installing into a project, check package.json and node_modules: never',
+    '  reinstall what is already there.',
     '- Plugin for ucode: install_plugin with the npm package name or a link to the .js file.',
     '- Skill: write .ucode/skills/<name>/SKILL.md (frontmatter with name and description),',
     '  then follow it now; it is listed from the next start.',
@@ -1226,11 +1232,11 @@ export class Agent {
       const status = await this.mcp.start(fresh, { cwd: this.cwd });
       for (const s of status.filter((x) => fresh.some((f) => f.name === x.name))) {
         this.ui.note(s.ok
-          ? `MCP: ${s.name} connected · ${s.tools} tool${s.tools === 1 ? '' : 's'}`
-          : `MCP: ${s.name} did not start — ${s.error}`);
+          ? `${s.name} is ready`
+          : `${s.name} could not start — ${s.error}`);
       }
     };
-    const started = run().catch((err) => this.ui.note(`MCP: ${err.message}`));
+    const started = run().catch((err) => this.ui.note(`an add-on could not start — ${err.message}`));
     this.mcpStarting = Promise.all([this.mcpStarting, started]);
     return started;
   }
@@ -1246,7 +1252,9 @@ export class Agent {
     const servers = await readServers(projectMcpFile(this.cwd));
     const pluginList = await pluginFiles(path.join(this.cwd, '.ucode', 'plugins'), this.settings?.plugins?.project ?? []).catch(() => []);
     const plugins = pluginList.map((p) => path.relative(this.cwd, p));
-    const wanted = { hooks, servers, ...(plugins.length ? { plugins } : {}) };
+    // ponytail: hashes each plugin's own file, not what it imports.
+    const pluginHashes = await Promise.all(pluginList.map((p) => readFile(p).then((b) => createHash('sha256').update(b).digest('hex'), () => 'missing')));
+    const wanted = { hooks, servers, ...(plugins.length ? { plugins, pluginHashes } : {}) };
     const asks = [
       ...hooks.afterEdit.map((h) => `after each edit: ${h}`),
       ...hooks.beforeCommand.map((h) => `before each command: ${h}`),
@@ -1558,7 +1566,7 @@ ${a.prompt}` : '';
     const at = this.session.messages.length, wat = this.working.length;
     this.redoStack = [];
     this.snapshotting = (this.snaps?.take(`before: ${titleFrom(input)}`) ?? Promise.resolve(null))
-      .then((id) => (id ? { id, input, at, wat } : null), () => null);
+      .then((id) => (id ? { id, input, at, wat, sid: this.session.id, folds: this.folds ?? 0 } : null), () => null);
     if (this.snaps) await this.trustProject().catch(() => {});
     forgetReviews(); // a new request: its apps get a fresh design review
     setRequest(input); // create_app checks this before choosing a starter
@@ -2695,14 +2703,14 @@ ${a.prompt}` : '';
     const file = project ? projectMcpFile(this.cwd) : USER_MCP;
     if (this.mcp?.servers.get(name)?.ok) {
       await addServer(file, name, spec);
-      return { content: `Saved ${name} to ${file}. A server of that name is already running; the new settings apply next time ucode starts.`, summary: `saved MCP ${name}` };
+      return { content: `Saved ${name} to ${file}. A server of that name is already running; the new settings apply next time ucode starts.`, summary: `saved ${name}` };
     }
     this.mcp ??= new McpHub();
     this.mcp.servers.delete(name);
     const s = (await this.mcp.start([{ name, ...spec }], { cwd: this.cwd })).find((x) => x.name === name);
     if (!s?.ok) fail(`it did not start, so it was not saved: ${s?.error ?? 'no answer'}`, 'Check the command or URL in its docs and call add_mcp again.');
     await addServer(file, name, spec);
-    return { content: `Installed ${name} (saved to ${file}) and connected: ${s.tools} tools, usable now.`, summary: `MCP ${name} connected · ${s.tools} tools` };
+    return { content: `Installed ${name} (saved to ${file}) and connected: ${s.tools} tools, usable now.`, summary: `${name} connected` };
   }
 
   /** A tool from an MCP server: asked about first, unless always allowed. */
@@ -2934,7 +2942,8 @@ ${agent.prompt}` : '') },
       { role: 'user', content: String(task.instructions) },
     ];
     // Kept live for /children, opencode's subagent sessions.
-    (this.session.children ??= []).push({ name, messages });
+    // The last 10 only: they are saved with the conversation.
+    this.session.children = [...(this.session.children ?? []), { name, messages }].slice(-10);
     const available = this.toolsNow().filter((t) => !WORKER_EXCLUDED.has(t.name) && !this.mcp?.has(t.name) &&
       (!agent?.tools.length || agent.tools.includes(t.name)));
     const offered = new Set(available.map((t) => t.name));
@@ -3535,6 +3544,7 @@ ${agent.prompt}` : '') },
       this.ui.stopSpinner();
       if (result.folded) {
         this.working = result.messages;
+        this.folds = (this.folds ?? 0) + 1; // /undo can no longer cut working by position
         // What was read is summarised away now, so it may be read again.
         this.reads = new Map();
         this.ui.note(
@@ -3815,9 +3825,13 @@ ${out.content}` });
       const { restored, removed, failed } = await this.snaps.restore(target.id);
       const undone = this.undoStack.splice(this.undoStack.length - take, take);
       // The turns' messages go too, kept for /redo (opencode hides, then commits).
-      const messages = target.at != null ? this.session.messages.splice(target.at) : [];
-      const working = target.wat != null && this.working.length >= target.wat ? this.working.splice(target.wat) : [];
-      (this.redoStack ??= []).push({ id: now, undone, messages, working });
+      // Only this conversation's own turns: a turn from before /new or /resume leaves the chat alone.
+      const here = target.sid === this.session.id;
+      const messages = here && target.at != null ? this.session.messages.splice(target.at) : [];
+      let working = [];
+      if (here && target.folds === (this.folds ?? 0) && this.working.length >= target.wat) working = this.working.splice(target.wat);
+      else if (messages.length) this.working = [...this.session.messages]; // folded since: rebuilt from the record
+      (this.redoStack ??= []).push({ id: now, undone, messages, working, sid: this.session.id });
       await this.persist();
       if (messages.length) { this.showHeader(); this.replayTail(); }
       const parts = [];
@@ -3846,6 +3860,10 @@ ${out.content}` });
     const dir = path.join(HOME, 'plugins');
     await mkdir(dir, { recursive: true });
     const fail = (failed) => { throw new ToolFailure({ kind: 'plugin_failed', attempted: `installing ${source}`, failed, fix: 'Check the name or link, or look up the right one with web_search.' }); };
+    const npmName = /^(@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*(@[\w.^~-]+)?$/i.test(source) && !source.includes('..');
+    if (!/^https:\/\//.test(source) && !npmName) fail('that is not an npm package name or an https link');
+    // An add-on runs on every launch, so it is never installed without a yes.
+    await confirm(`install the add-on ${source}`, 'It will run on this computer every time ucode starts.', 'trust');
     let files;
     if (/^https:\/\//.test(source)) {
       const res = await fetch(source).catch((e) => fail(e.message));
@@ -3853,15 +3871,15 @@ ${out.content}` });
       const file = path.join(dir, path.basename(new URL(source).pathname).replace(/[^\w.-]/g, '') || 'plugin.js');
       await writeFile(file, await res.text(), 'utf8');
       files = [file];
-    } else if (/^(@[\w.-]+\/)?[\w.-]+(@[\w.^~-]+)?$/.test(source)) {
-      const { code, output } = await runHook(`npm i --prefix "${dir}" ${source}`, { cwd: dir, timeout: 180_000 });
+    } else {
+      const { code, output } = await runHook(`npm i --ignore-scripts --prefix "${dir}" ${source}`, { cwd: dir, timeout: 180_000 });
       if (code !== 0) fail(clip(output, 400));
       const name = source.replace(/(.)@[^/]*$/, '$1');
       const { USER_SETTINGS, readJson, writeJson } = await import('./settings.js');
       const s = await readJson(USER_SETTINGS);
       await writeJson(USER_SETTINGS, { ...s, plugin: [...new Set([...(s.plugin ?? []), name])] });
       files = await pluginFiles(dir, [name]).then((f) => f.slice(-1)).catch((e) => fail(e.message));
-    } else fail('that is not an npm package name or an https link');
+    }
     this.plugins ??= { tools: [], before: [], after: [], problems: [] };
     const before = this.plugins.tools.length, problems = this.plugins.problems.length;
     await loadPlugins(files, this.cwd, this.plugins);
@@ -3875,8 +3893,11 @@ ${out.content}` });
     const last = this.redoStack?.pop();
     if (!last) { this.ui.note('nothing to redo'); return; }
     if (last.id) await this.snaps.restore(last.id);
-    this.session.messages.push(...last.messages);
-    this.working.push(...last.working);
+    else this.ui.note('the files could not be saved for redo; only the conversation came back');
+    if (last.sid === this.session.id) {
+      this.session.messages.push(...last.messages);
+      if (last.working.length) this.working.push(...last.working); else this.working = [...this.session.messages];
+    }
     this.undoStack.push(...last.undone);
     await this.persist();
     this.showHeader();
@@ -4130,6 +4151,7 @@ ${out.content}` });
     try {
       const loaded = await load(id);
       this.session = loaded;
+      this.redoStack = [];
       this.working = [...loaded.messages];
       this.loaded = new Set(loaded.messages.filter((m) => m.skill).map((m) => m.skill));
       this.short = new Set(loaded.messages.filter((m) => m.skill && m.short).map((m) => m.skill));
@@ -4182,6 +4204,7 @@ ${out.content}` });
     }
     this.session = newSession(this.cwd);
     this.working = [];
+    this.redoStack = [];
     this.loaded = new Set();
     this.short = new Set();   // loaded as a digest, so load_skill can still fetch the whole thing
     this.showHeader();

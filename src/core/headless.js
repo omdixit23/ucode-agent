@@ -28,9 +28,16 @@ export class Headless extends Plain {
     return Promise.resolve(null);
   }
 
+  /**
+   * The last reply is the answer and goes to stdout once, at the end; any
+   * earlier one is progress and goes to stderr when the next arrives. Printing
+   * every reply to both showed the answer twice in a terminal.
+   */
   assistant(text, opts = {}) {
-    super.assistant(text, opts);
-    if (!opts.replay && String(text).trim()) this.answer = String(text).trim();
+    if (opts.replay || !String(text).trim()) return super.assistant(text, opts);
+    if (this.answer) super.assistant(this.answer, this.answerOpts);
+    this.answer = String(text).trim();
+    this.answerOpts = opts;
   }
 
   confirm({ action }) {

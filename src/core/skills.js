@@ -213,6 +213,7 @@ export async function loadAgents(cwd = process.cwd()) {
       for (const file of await md(path.join(base, sub), !primary)) {
         const text = await fs.readFile(file, 'utf8').catch(() => '');
         const name = path.basename(file, '.md');
+        if (/^(?:build|plan)$/i.test(name)) continue; // the built-in modes keep their names
         const front = text.startsWith('---') ? text.replace(/^---\r?\n/, `---\nname: ${name}\n`)
           : `---\nname: ${name}\ndescription: ${name}\n---\n${text}`;
         const { skill } = parseSkill(front, file);

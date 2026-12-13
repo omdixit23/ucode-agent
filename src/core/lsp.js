@@ -7,9 +7,9 @@
  * build. Nothing waits on it: an edit tells the server and returns at once, and
  * any errors that arrive are added to the next tool result.
  */
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 
@@ -26,25 +26,34 @@ export class Lsp {
     this.servers = new Map();
     this.errors = new Map();    // uri -> error lines
     this.reported = new Map();  // uri -> what was last told to the model
-    process.once('exit', () => { for (const s of this.servers.values()) s.child.kill(); });
+    process.once('exit', () => { for (const s of this.servers.values()) if (s.child) stop(s.child); });
   }
 
   start(spec) {
-    if (this.servers.has(spec.cmd)) return this.servers.get(spec.cmd);
+    const old = this.servers.get(spec.cmd);
+    // A server that died is started again, twice at most.
+    if (old && !(old.dead && old.child && old.restarts < 2)) return old;
     // TypeScript 7 is its own language server; older ones go through typescript-language-server.
     let [cmd, args] = [spec.cmd, spec.args];
     if (cmd === 'typescript-language-server') {
       const ts = path.join(this.root, 'node_modules', 'typescript');
       let major = 0;
       try { major = Number(JSON.parse(readFileSync(path.join(ts, 'package.json'), 'utf8')).version.split('.')[0]); } catch { /* no TS here */ }
-      if (major >= 7) [cmd, args] = ['node', [path.join(ts, 'bin', 'tsc'), '--lsp', '--stdio']];
+      if (major >= 7) [cmd, args] = [process.execPath, [path.join(ts, 'bin', 'tsc'), '--lsp', '--stdio']];
+    }
+    // Found on PATH only, never in the project folder (Windows looks there first).
+    if (!path.isAbsolute(cmd)) cmd = onPath(cmd);
+    if (!cmd) {
+      const none = { dead: true };
+      this.servers.set(spec.cmd, none);
+      return none;
     }
     // One command string under a shell on Windows, where the servers are .cmd shims.
     const win = process.platform === 'win32';
-    const child = spawn(win ? [cmd, ...args].map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' ') : cmd, win ? [] : args, {
+    const child = spawn(win ? [cmd, ...args].map((a) => `"${a}"`).join(' ') : cmd, win ? [] : args, {
       cwd: this.root, shell: win, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
     });
-    const s = { child, id: 0, docs: new Map(), pending: new Map(), dead: false };
+    const s = { child, id: 0, docs: new Map(), pending: new Map(), dead: false, restarts: old ? old.restarts + 1 : 0 };
     this.servers.set(spec.cmd, s);
     child.on('error', () => { s.dead = true; });
     child.on('exit', () => { s.dead = true; });
@@ -56,6 +65,7 @@ export class Lsp {
         const head = buf.indexOf('\r\n\r\n');
         if (head < 0) return;
         const len = Number(/content-length:\s*(\d+)/i.exec(buf.subarray(0, head).toString())?.[1]);
+        if (!Number.isFinite(len)) { buf = buf.subarray(head + 4); continue; } // a header with no length is dropped
         if (buf.length < head + 4 + len) return;
         const body = buf.subarray(head + 4, head + 4 + len).toString();
         buf = buf.subarray(head + 4 + len);
@@ -136,4 +146,23 @@ export class Lsp {
     }
     return lines.slice(0, 20).join('\n');
   }
+}
+
+/** The full path of a program on PATH, from absolute PATH entries only (never the current folder). */
+function onPath(cmd) {
+  const exts = process.platform === 'win32' ? (process.env.PATHEXT ?? '.EXE;.CMD;.BAT').split(';') : [''];
+  for (const dir of (process.env.PATH ?? '').split(path.delimiter).filter(Boolean)) {
+    if (!path.isAbsolute(dir)) continue; // "." or a relative entry would mean the project folder
+    for (const ext of exts) {
+      const p = path.join(dir, cmd + ext.toLowerCase());
+      if (existsSync(p)) return p;
+    }
+  }
+  return null;
+}
+
+/** Ends a server and, on Windows, the program its shim started. */
+function stop(child) {
+  if (process.platform !== 'win32') return child.kill();
+  try { execFileSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' }); } catch { /* already gone */ }
 }
