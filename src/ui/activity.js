@@ -368,7 +368,7 @@ export function doneLine(ms, steps, { ok = true } = {}) {
   // The step count is bookkeeping: it tells the reader nothing about whether
   // the thing they asked for exists. /stats has it for anyone who wants it.
   void steps;
-  if (!ok) return `${theme.warn('!')} ${dim(`Stopped after ${formatDuration(ms)} without finishing`)}`;
+  if (!ok) return `${theme.warn('!')} ${dim(`Stopped · ${formatDuration(ms)}`)}`;
   return `${theme.ok('✓')} ${dim(`Done in ${formatDuration(ms)}`)}`;
 }
 

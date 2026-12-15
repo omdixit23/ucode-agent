@@ -215,6 +215,6 @@ export async function thinkingSuite({ test, section, ok, eq }) {
     s.turnStart();
     s.activity.start = Date.now() - 9000;
     s.turnEnd({ ok: false });
-    ok(s.lines.some((l) => /without finishing/.test(l)), s.lines.join(' | '));
+    ok(s.lines.some((l) => /Stopped ·/.test(l)), s.lines.join(' | '));
   });
 }

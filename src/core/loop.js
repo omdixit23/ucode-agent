@@ -1293,7 +1293,6 @@ export class Agent {
           this.abort.abort();
           this.ui.stopSpinner();
           this.ui.stopTimer?.();
-          this.ui.note('interrupted');
         }
       };
       this.ui.onModeChange = () => this.showHeader({ clear: false });
@@ -1637,9 +1636,9 @@ ${a.prompt}` : '';
       }
       // Stopped part way through its calls, run() returns as if it were done.
       finished = !this.abort.signal.aborted;
-      if (!finished) this.ui.write(dim('  turn cancelled'));
+      if (!finished) (this.full || this.ui.write(dim('  turn cancelled')));
     } catch (err) {
-      if (err?.kind === 'aborted' || this.abort.signal.aborted) this.ui.write(dim('  turn cancelled'));
+      if (err?.kind === 'aborted' || this.abort.signal.aborted) (this.full || this.ui.write(dim('  turn cancelled')));
       else throw err;
     } finally {
       trace({ kind: 'turn', ms: Date.now() - turnStarted });

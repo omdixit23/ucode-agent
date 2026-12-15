@@ -15,6 +15,11 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
 
 import { VERSION } from './src/core/version.js';
 import { blue, dim, sky } from './src/ui/theme.js';
+import dns from 'node:dns';
+
+// Some home connections reach the service badly over IPv6 (a 10 s connect
+// timeout, then a stall). IPv4 first works everywhere.
+dns.setDefaultResultOrder('ipv4first');
 
 /**
  * The agent and the provider are loaded when a session actually starts.

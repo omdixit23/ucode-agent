@@ -1179,7 +1179,7 @@ export class Screen {
     // turn, and a timing line under it is bookkeeping the reader did not ask
     // for. A turn that stopped *without* finishing still says so, because
     // silence there is indistinguishable from a crash.
-    if (a && !ok && Date.now() - a.start >= 2000) {
+    if (a && !ok) {
       this.push(`  ${doneLine(Date.now() - a.start, a.steps, { ok })}`);
     }
     this.paintBusy();

@@ -49,7 +49,7 @@ export default async function ({ test, section, ok, eq, sandbox }) {
     // exists, and /stats has it for anyone who wants it.
     ok(bare(doneLine(372_000, 25)).includes('Done in 6m 12s'), 'the time is what is worth saying');
     ok(!bare(doneLine(372_000, 25)).includes('25 steps'), 'the count is bookkeeping');
-    ok(bare(doneLine(372_000, 25, { ok: false })).includes('without finishing'),
+    ok(bare(doneLine(372_000, 25, { ok: false })).includes('Stopped ·'),
       'a turn that gave up must never read as done');
   });
 
