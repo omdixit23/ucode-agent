@@ -65,7 +65,7 @@ export const COMMANDS = [
   '/help', '/session', '/sessions', '/resume',
   '/new', '/remember', '/skills', '/clear', '/search', '/copy', '/exit',
   '/stats', '/doctor', '/deploy', '/look', '/undo', '/redo', '/fork', '/export', '/children', '/agent',
-  '/init', '/diff', '/commit', '/review', '/mcp', '/permissions', '/theme', '/compact', '/rename', '/status',
+  '/init', '/diff', '/commit', '/review', '/mcp', '/permissions', '/theme', '/compact', '/rename', '/status', '/key', '/privacy',
 ];
 
 /** Default keybinds, opencode's names and keys; settings "keybinds" override. */
@@ -836,7 +836,7 @@ export class Screen {
     // which is the arrow itself only when nothing else is there - a question
     // waiting for an answer lost its first letter ("o ahead? [y/N]").
     const prefix = this.pendingPrompt ? `${this.pendingPrompt} ` : '';
-    const full = prefix + this.buffer;
+    const full = prefix + (this.masked ? '•'.repeat(this.buffer.length) : this.buffer);
 
     const rows = [];
     const starts = [];
@@ -978,7 +978,9 @@ export class Screen {
     const now = Date.now();
     const since = this.activity?.start ?? this.status.since ?? 0;
     const running = this.busy() && since && now - since >= 1000;
-    const right = `${running ? `${dim(formatDuration(now - since))}   ` : ''}${this.welcoming() ? dim('ctrl+p commands') : this.percentChip()} `;
+    const freeLeft = this.facts.left;
+    const low = freeLeft != null && freeLeft <= 20 ? `${theme.warn(`${freeLeft} free messages left today`)}   ` : '';
+    const right = `${low}${running ? `${dim(formatDuration(now - since))}   ` : ''}${this.welcoming() ? dim('ctrl+p commands') : this.percentChip()} `;
     // Where a click on the bottom row still counts as hitting the mode chip.
     this.chipTo = 2 + visLen(chip);
     this.plusFrom = this.chipTo + 3;                     // after the two spaces
@@ -1228,6 +1230,20 @@ export class Screen {
 
   ask() {
     return this.nextLine();
+  }
+
+  /** A line typed as dots, kept out of history: for a key. */
+  async secret(prompt) {
+    this.masked = true;
+    this.pendingPrompt = prompt;
+    this.render();
+    try {
+      return await this.nextLine();
+    } finally {
+      this.masked = false;
+      this.pendingPrompt = null;
+      this.render();
+    }
   }
 
   submit(text) {
@@ -1704,7 +1720,7 @@ export class Screen {
         this.buffer = '';
         this.cursor = 0;
         this.historyIndex = -1;
-        if (text.trim()) {
+        if (text.trim() && !this.masked) {
           this.history.unshift(text);
           // Answers to a y/N or a numbered pick are not messages, so they are
           // not echoed: the prompt reports its own outcome.

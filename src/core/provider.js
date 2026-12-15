@@ -25,6 +25,7 @@ import { join, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
+import { accountHeaders, readQuota } from './account.js';
 import OpenAI from 'openai';
 import { jsonrepair } from 'jsonrepair';
 import { Failure } from './failure.js';
@@ -192,6 +193,16 @@ function connection() {
     // silently somewhere inside the SDK.
     timeout: Number(process.env.UCODE_REQUEST_TIMEOUT_MS) || 300_000,
     maxRetries: 0,
+    // The shared service: who is asking, which message it is, their own key.
+    ...(customProvider() ? {} : {
+      fetch: async (url, init = {}) => {
+        const headers = new Headers(init.headers);
+        for (const [k, v] of Object.entries(accountHeaders())) headers.set(k, v);
+        const res = await fetch(url, { ...init, headers });
+        readQuota(res.headers);
+        return res;
+      },
+    }),
   });
   return client;
 }
@@ -328,6 +339,16 @@ const DOCTOR = 'Run /doctor to see whether the AI service is up.';
  */
 function fromService({ code, retry_after: after, reset_at: reset }) {
   switch (code) {
+    case 'user_limit': {
+      const resetAt = Number(reset) > Date.now() ? Number(reset) : null;
+      return {
+        kind: 'user_limit',
+        failed: "You've used today's 100 free messages.",
+        fix: `They come back${resetAt ? ` at ${clock(resetAt)}` : ' within a day'}. To keep going now, add your own free NVIDIA or OpenRouter key: /key`,
+      };
+    }
+    case 'bad_key':
+      return { kind: 'bad_key', failed: 'Your saved key did not work.', fix: '/key adds a new one; /key remove goes back to the free shared service.' };
     case 'daily_limit': {
       const resetAt = Number(reset) > Date.now() ? Number(reset) : null;
       return {

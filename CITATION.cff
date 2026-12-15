@@ -7,7 +7,7 @@ authors:
 repository-code: "https://github.com/omdixit23/ucode-agent"
 url: "https://www.npmjs.com/package/@omdixit23/ucode"
 license: AGPL-3.0-only
-version: 1.72.1
+version: 1.73.0
 date-released: 2026-12-15
 keywords:
   - coding agent

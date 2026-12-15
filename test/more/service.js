@@ -252,7 +252,7 @@ export default async function ({ test, section, ok, eq }) {
 
   section('the service: which AI it is stays its own business');
 
-  await test('nothing that ships names a model or who serves it', () => {
+  await test('nothing that ships names a model', () => {
     const files = ['ucode.js', 'package.json', 'README.md', 'CITATION.cff', '.env.example'];
     const walk = (dir) => {
       for (const name of readdirSync(path.join(ROOT, dir))) {
@@ -264,7 +264,8 @@ export default async function ({ test, section, ok, eq }) {
     walk('src');
     const names = /gemini|gemma|deepseek|aistudio|flash-lite|\bglm\b|\bkimi\b|\bqwen|\bllama\d/i;
     // Hashed, so that checking for a name does not publish it.
-    const hidden = new Set(['1d1d155e75844591', '7f871cbf905f6e0c', '8d4321d936320802', '751a16d8cb41ea83']);
+    // The companies are named (/privacy says where your code goes); the models are not.
+    const hidden = new Set(['1d1d155e75844591', '751a16d8cb41ea83', '4016c3db3bc3c731', '2c348893efb2316e', '6749675d80a1faa7']);
     const hash = (w) => createHash('sha256').update(w).digest('hex').slice(0, 16);
     const named = (l) => names.test(l) || (l.toLowerCase().match(/[a-z]+/g) ?? []).some((w) => hidden.has(hash(w)));
     for (const f of files) {

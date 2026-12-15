@@ -29,8 +29,9 @@ import { beginTurn, undoTurn, changedCount } from './undo.js';
 import { spawn } from 'node:child_process';
 
 import {
-  ask, contextLimit, estimateConversation, requestCount,
+  ask, contextLimit, estimateConversation, requestCount, resetConnection, customProvider, SERVICE,
 } from './provider.js';
+import { newTurn, quota, ownKey, keyKind, checkKey, saveKey, firstRun, firstSightOfLimit, onSharedFallback } from './account.js';
 import {
   tools, runTool, describe, setRoot, setConfirm, setRequest,
   PARALLEL_SAFE, WRITES, FILE_WRITES, MUTATING,
@@ -1182,6 +1183,72 @@ export class Agent {
    * Split out of start() so another front end could prepare an agent and drive
    * turn() itself.
    */
+  /**
+   * The free shared service, said once. A new install chooses: start now on the
+   * shared service, or add a key first. Someone who had ucode before gets one line.
+   */
+  async welcomeAccount() {
+    if (customProvider() || ownKey()) return;
+    onSharedFallback(() => this.ui.note('your key did not answer, so the free shared service did this one'));
+    if (firstRun && this.ui.pick) {
+      const choice = await this.ui.pick([
+        'Start now: free, shared, nothing to set up (100 messages a day)',
+        'Use my own free NVIDIA or OpenRouter key: no daily limit',
+      ], { title: 'How do you want to run ucode?', hint: 'enter to choose' });
+      firstSightOfLimit();
+      if (choice === 1) await this.cmdKey('');
+      return;
+    }
+    if (firstSightOfLimit()) {
+      this.ui.note('new: the free service now gives you 100 messages a day. No limit: /key adds your own free NVIDIA or OpenRouter key (1 minute)');
+    }
+  }
+
+  async cmdKey(arg = '') {
+    if (customProvider()) { this.ui.note('you use your own server (UCODE_BASE_URL), so no key is needed'); return; }
+    if (/^remove$/i.test(arg.trim())) {
+      saveKey(null);
+      resetConnection();
+      this.ui.note('key removed: back on the free shared service (100 messages a day)');
+      return;
+    }
+    for (const line of [
+      '',
+      `  ${theme.bold?.('Add your own free key') ?? 'Add your own free key'}${dim(' (no daily limit)')}`,
+      `  NVIDIA      ${dim('build.nvidia.com → sign in → "Get API Key" → copy it')}`,
+      `  OpenRouter  ${dim('openrouter.ai/keys → sign in → "Create key" → copy it')}`,
+      dim('  Saved on this computer, sent only to ucode\'s service with each request, never stored there.'),
+      '',
+    ]) this.ui.write(line);
+    const key = String((await (this.ui.secret ? this.ui.secret('paste your key:') : this.ui.ask())) ?? '').trim();
+    if (!key) { this.ui.note('no key added'); return; }
+    const kind = keyKind(key);
+    if (!kind) {
+      this.ui.write(theme.warn('  That is not an NVIDIA key (starts nvapi-) or an OpenRouter key (starts sk-or-). Try /key again.'));
+      return;
+    }
+    this.ui.note('checking the key…');
+    if (!(await checkKey(key, SERVICE))) {
+      this.ui.write(theme.warn('  That key did not work. Check you copied all of it, then try /key again.'));
+      return;
+    }
+    saveKey(key);
+    resetConnection();
+    this.ui.setFacts?.({ left: null });
+    this.ui.write(`  ${theme.ok('✓')} ${kind} key works. You're on your own limits now.`);
+  }
+
+  cmdPrivacy() {
+    for (const line of [
+      '',
+      '  Your messages and code go through ucode\'s relay to free AI services',
+      '  from NVIDIA and OpenRouter. ucode\'s relay stores nothing.',
+      '  Your own key (if you added one) is sent with each request and never stored.',
+      dim('  A random id made on this computer counts your free messages. Nothing personal is sent.'),
+      '',
+    ]) this.ui.write(line);
+  }
+
   async bootstrap() {
     setRoot(this.cwd);
     // Parallel workers can ask at the same moment; the questions queue up and
@@ -1297,6 +1364,7 @@ export class Agent {
       };
       this.ui.onModeChange = () => this.showHeader({ clear: false });
       this.ui.onAttach = () => { this.attachFile().catch(() => {}); };
+      await this.welcomeAccount();
       this.ui.listCommands = () => this.paletteList();
     }
 
@@ -1621,6 +1689,7 @@ ${a.prompt}` : '';
     // Kept on the agent too: the hand-over says how long the build took.
     const turnStarted = (this.turnStarted = Date.now());
     let finished = false;
+    newTurn();
     this.ui.turnStart?.();
     try {
       for (;;) {
@@ -1649,6 +1718,7 @@ ${a.prompt}` : '';
       const before = await this.snapshotting;
       if (before && this.mutated) this.undoStack.push(before);
       if (!finished) this.closeInterrupted();
+      this.ui.setFacts?.({ left: ownKey() || customProvider() ? null : quota.left });
       const ok = finished && !this.endedSilently;
       this.busy = false;
       this.abort = null;
@@ -3603,6 +3673,8 @@ ${agent.prompt}` : '') },
       case '/mcp':
       case '/mcps':     return this.cmdMcp();
       case '/compact':  return this.maybeFold({ force: true });
+      case '/key':      return this.cmdKey(arg);
+      case '/privacy':  return this.cmdPrivacy();
       case '/rename':
         if (!arg) { this.ui.note('give the new name: /rename <name>'); return; }
         this.session.title = arg.trim().slice(0, 80);
@@ -3982,6 +4054,8 @@ ${out.content}` });
       ['/stats', 'time, steps and tokens this session'],
       ['/compact', 'summarize earlier turns now, to free up room'],
       ['/rename <name>', 'give this conversation a name'],
+      ['/key [remove]', 'add your own free NVIDIA or OpenRouter key: no daily limit'],
+      ['/privacy', 'where your messages and code go'],
       ['/doctor', 'check that everything ucode needs is working'],
       ['/look [url]', 'open the running app and report what is on the page'],
       ['/deploy [folder]', 'put the app online and get its link'],
