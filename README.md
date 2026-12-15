@@ -12,7 +12,7 @@ Builds whole apps in about a minute, free and with no key — then opens them an
 [![node](https://img.shields.io/badge/node-%E2%89%A522-4d8dff)](https://nodejs.org)
 [![stars](https://img.shields.io/github/stars/omdixit23/ucode-agent?style=social)](https://github.com/omdixit23/ucode-agent/stargazers)
 
-<img src="https://raw.githubusercontent.com/omdixit23/ucode-agent/main/.github/ucode-hero.png" alt="ucode in a terminal: a tasks app built in 58 seconds, with the command list popped up over the input box" width="900">
+<img src="https://raw.githubusercontent.com/omdixit23/ucode-agent/main/.github/ucode-hero.png" alt="ucode in Windows Terminal: a short conversation where it adds a dark mode toggle, with the prompt and the context meter at the bottom" width="900">
 
 </div>
 
@@ -21,8 +21,7 @@ npm i -g @omdixit23/ucode   # Node 22 or newer
 ucode                       # in any project folder: no key, no account, no setup
 ```
 
-A coding agent that lives in your terminal, like Claude Code or Codex CLI — but
-free, with no key to set up, or on Ollama with no internet at all. It
+A coding agent that lives in your terminal — free, with no key to set up, or on Ollama with no internet at all. It
 reads your code, edits it, runs your commands, checks its own work, and keeps
 every conversation on disk. If it helps you, a ⭐ helps other people find it.
 
@@ -67,7 +66,7 @@ corner:
          add a dark mode toggle that remembers the choice
 
 
-                                             made and tested by om dixit · v1.71.1
+                                             made and tested by om dixit · v1.72.0
 ```
 
 A light crosses the wordmark once as it opens, and the three lines under the box
@@ -188,7 +187,7 @@ where the time actually went:
   output.
 - An edit whose `old_string` is slightly off — a middle line remembered wrong,
   escapes written out, a blank line at either end, a different indent — still
-  lands, through the fallback matchers from opencode's edit tool. Found in two
+  lands, through fallback matchers. Found in two
   places is still refused, and so is a match far bigger than what was asked
   for. `replace_all` does a rename in one call.
 - A missing file comes back with the lookalikes beside it ("did you mean
@@ -400,6 +399,7 @@ Everything after the frontmatter is the instruction.
 | | |
 | --- | --- |
 | `/help` | the list |
+| `ctrl+p` | the command list, from anywhere — or type `/` |
 | `/resume` | pick up an earlier conversation — `/session`, `/sessions` too |
 | `/session delete 2,5` | delete saved conversations by number (or `d d` in the list) |
 | `/new` | save this one and start fresh |
@@ -409,7 +409,9 @@ Everything after the frontmatter is the instruction.
 | `/commit [msg]` | commit the changes, with a message written from the diff if you give none |
 | `/review` | read the uncommitted changes for bugs, changing nothing |
 | `/init` | read the project and write its `UCODE.md` |
-| `/mcp` | connected MCP servers and their tools |
+| `/mcp` | connected MCP servers and their tools — `/mcps` too |
+| `/compact` | summarize earlier turns now, to free up room |
+| `/rename <name>` | give this conversation a name |
 | `/permissions [ask\|auto]` | ask before every command, or run them; what is always allowed |
 | `/theme [what]` | change how ucode or your terminal looks — or just ask in words |
 | `/look [url]` | open the running app and report what is on the page |
@@ -560,6 +562,7 @@ UCODE_BASE_URL=http://localhost:11434/v1 UCODE_MODEL=name ucode
 ucode [options]
 
   -C, --cwd <dir>    work in another directory
+  -c, --continue     pick up the last conversation in this folder
       --plan         start in plan mode
   -p, --print <task> do one task with no keyboard, print the answer, exit
       --json         with -p: one JSON object about the run
@@ -664,8 +667,3 @@ marked as changed, and the ucode name and logo stay ucode's.
 | Releases up to 1.66.0 | MIT OR Apache-2.0, unchanged |
 
 Contributions: [CONTRIBUTING.md](CONTRIBUTING.md).
-
-The edit matchers, the summary template, the context-overflow and transient-error
-patterns and tool-name repair are adapted from
-[opencode](https://opencode.ai) (MIT); see
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

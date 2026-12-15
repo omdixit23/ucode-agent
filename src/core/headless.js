@@ -56,14 +56,14 @@ export async function runHeadless({ cwd, prompt, json = false, yes = false, plan
   let error = null;
   try {
     await agent.bootstrap();
-    agent.startMcp();
-    await agent.mcpStarting;
+    agent.startMcp(); // add-on tools join once ready; the first request does not wait
     await agent.turn(prompt);
   } catch (err) {
     error = err;
     ui.error(err);
   } finally {
     stopServers();
+    await agent.mcpStarting?.catch(() => {}); // an add-on still starting must not outlive the run
     agent.mcp?.close();
     await closeBrowser().catch(() => {});
     await agent.settled?.().catch(() => {});

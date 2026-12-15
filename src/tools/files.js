@@ -570,7 +570,7 @@ function replaceOnce(text, { old_string, new_string, replace_all }, { show, atte
   const ambiguous = (hits, how = '') => new ToolFailure({
     kind: 'ambiguous', attempted,
     failed: `${prefix}old_string appears ${hits} times in ${show}${how}. Refusing to guess which one you meant.`,
-    fix: 'Add surrounding lines to old_string until it matches exactly one place.',
+    fix: 'Add surrounding lines to old_string until it matches exactly one place, or set replace_all: true to change every one.',
     detail: { hits },
   });
 

@@ -200,7 +200,7 @@ export async function inputSuite({ test, section, ok, eq }) {
     const s = screen('');
     s.userMessage('build me a tasks app');
     const tail = s.lines.slice(-2);
-    eq(tail.filter((l) => l.trim() === '').length, 2, 'two clear rows under your message');
+    eq(tail.at(-1).trim(), '', 'a clear row under your message');
   });
 
   await test('a pasted block sizes the box to hold it', () => {

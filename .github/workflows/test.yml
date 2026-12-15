@@ -26,3 +26,22 @@ jobs:
         env:
           UCODE_SNAPSHOTS: '0'
           UCODE_LESSONS: '0'
+
+  # What a new user does: install the packed package globally and run it.
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        node: [22, 26]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm pack
+      - run: npm install -g ./omdixit23-ucode-*.tgz
+        shell: bash
+      - run: ucode --version
+      - run: ucode --help

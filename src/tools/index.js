@@ -682,15 +682,12 @@ export function describe(name, args = {}) {
       // say what kind of work is going on, so a run of them folds into one line.
       return 'Reading files';
     case 'write_file':
-      return 'Writing app';
     case 'batch_write':
-      return 'Writing app';
+      return 'Writing code';
     case 'edit_file':
-      return 'Writing app';
     case 'multi_edit':
-      return 'Writing app';
     case 'edit_files':
-      return 'Writing app';
+      return 'Writing code';
     case 'update_plan':
       return 'Updating the plan';
     case 'delegate':

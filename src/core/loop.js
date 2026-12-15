@@ -1230,10 +1230,9 @@ export class Agent {
       if (!fresh.length) return;
       this.mcp ??= new McpHub();
       const status = await this.mcp.start(fresh, { cwd: this.cwd });
-      for (const s of status.filter((x) => fresh.some((f) => f.name === x.name))) {
-        this.ui.note(s.ok
-          ? `${s.name} is ready`
-          : `${s.name} could not start — ${s.error}`);
+      this.ui.setFacts?.({ addons: this.mcp.status().filter((s) => s.ok).length });
+      for (const s of status.filter((x) => !x.ok && fresh.some((f) => f.name === x.name))) {
+        this.ui.note(`${s.name} could not start — ${s.error}`);
       }
     };
     const started = run().catch((err) => this.ui.note(`an add-on could not start — ${err.message}`));
@@ -1307,6 +1306,11 @@ export class Agent {
     }
 
     this.showHeader();
+    if (this.continueLast) {
+      const last = (await list({ cwd: this.cwd }).catch(() => [])).find((s) => s.mine);
+      if (last && await this.resume(last.id)) { this.showHeader(); this.replayTail(); }
+      else if (!last) this.ui.note('no earlier conversation in this folder yet');
+    }
     this.installSignals();
     this.startMcp();
 
@@ -3582,7 +3586,8 @@ ${agent.prompt}` : '') },
       case '/clear':    this.showHeader(); return;
       case '/search':   return this.cmdSearch(arg);
       case '/copy':     return this.cmdCopy();
-      case '/stats':    return this.cmdStats();
+      case '/stats':
+      case '/status':   return this.cmdStats();
       case '/undo':     return this.cmdUndo(arg);
       case '/redo':     return this.cmdRedo();
       case '/fork':     return this.cmdFork();
@@ -3596,9 +3601,18 @@ ${agent.prompt}` : '') },
       case '/diff':     return this.cmdDiff();
       case '/commit':   return this.cmdCommit(arg);
       case '/review':   return this.cmdReview();
-      case '/mcp':      return this.cmdMcp();
+      case '/mcp':
+      case '/mcps':     return this.cmdMcp();
+      case '/compact':  return this.maybeFold({ force: true });
+      case '/rename':
+        if (!arg) { this.ui.note('give the new name: /rename <name>'); return; }
+        this.session.title = arg.trim().slice(0, 80);
+        this.ui.setFacts?.({ title: this.session.title });
+        this.ui.note(`renamed to ${this.session.title}`);
+        return;
       case '/permissions': return this.cmdPermissions(arg);
-      case '/theme':    return this.cmdTheme(arg);
+      case '/theme':
+      case '/themes':   return this.cmdTheme(arg);
       case '/exit':
       case '/quit':     return 'exit';
 
@@ -3967,6 +3981,8 @@ ${out.content}` });
       ['/permissions', 'ask before commands, or run them; what is always allowed'],
       ['/theme [what]', 'change how ucode or your terminal looks — or just ask in words'],
       ['/stats', 'time, steps and tokens this session'],
+      ['/compact', 'summarize earlier turns now, to free up room'],
+      ['/rename <name>', 'give this conversation a name'],
       ['/doctor', 'check that everything ucode needs is working'],
       ['/look [url]', 'open the running app and report what is on the page'],
       ['/deploy [folder]', 'put the app online and get its link'],

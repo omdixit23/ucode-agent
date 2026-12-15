@@ -65,7 +65,7 @@ export const COMMANDS = [
   '/help', '/session', '/sessions', '/resume',
   '/new', '/remember', '/skills', '/clear', '/search', '/copy', '/exit',
   '/stats', '/doctor', '/deploy', '/look', '/undo', '/redo', '/fork', '/export', '/children', '/agent',
-  '/init', '/diff', '/commit', '/review', '/mcp', '/permissions', '/theme',
+  '/init', '/diff', '/commit', '/review', '/mcp', '/permissions', '/theme', '/compact', '/rename', '/status',
 ];
 
 /** Default keybinds, opencode's names and keys; settings "keybinds" override. */
@@ -197,6 +197,15 @@ const SUGGESTIONS = [
   'add a dark mode toggle that remembers the choice',
 ];
 
+/** A quiet rule across the composer. */
+const rule = (width) => chalk.hex('#30363d')('─'.repeat(Math.max(0, width)));
+/** A composer row: the prompt glyph (or its space) and the text after it. */
+const composerRow = (lead, content, width) => padVis(`${lead} ${content}`, width);
+
+/** One example, inside the empty box on the start screen; a new one each launch. */
+const EXAMPLE = SUGGESTIONS[Math.floor(Math.random() * SUGGESTIONS.length)];
+const PROMPT = '❯';
+
 /** The width of the `try` label, so the three lines share one left edge. */
 const SUGGEST_LABEL = 6;
 
@@ -247,7 +256,7 @@ export class Screen {
 
     this.cols = output.columns || 80;
     this.rows = output.rows || 24;
-    this.md = renderer(this.width());
+    this.md = renderer(this.width() - 2);
   }
 
   // -- lifecycle -----------------------------------------------------------
@@ -263,7 +272,8 @@ export class Screen {
     this.onResize = () => {
       this.cols = this.output.columns || 80;
       this.rows = this.output.rows || 24;
-      this.md = renderer(this.width());
+      this.md = renderer(this.width() - 2);
+      this.shown = null;
       this.render();
     };
     this.output.on('resize', this.onResize);
@@ -403,6 +413,7 @@ export class Screen {
     this.lines = [];
     this.scroll = 0;
     this.paintedLines = null;
+    this.shown = null;
     this.render();
   }
 
@@ -423,14 +434,16 @@ export class Screen {
     const body = replay ? String(text) : (closing ? trimAnswer(tidy) : tidy);
     if (!body.trim()) return;
     this.endRun();
-    this.add('');
+    if (this.lines.at(-1)?.trim()) this.add(''); // one clear row between turns, not two
 
     // No bullet, and no indent. A mark on every reply made the answer read as
     // one more step in the list above it, and on "Hey! How can I help you
     // today?" it was a bullet on a greeting. The answer already wins the page
     // by being the only thing on it at full strength; it does not also need to
     // be labelled.
-    this.add(render(this.md, body));
+    const lines = render(this.md, body).split('\n');
+    const first = lines.findIndex((l) => l.trim());
+    this.add(lines.map((l, i) => `${i === first ? blue('◆') : ' '} ${l}`).join('\n'));
 
     this.add('');
     if (!silent) this.render();
@@ -460,9 +473,8 @@ export class Screen {
 
     // Room between what you asked for and what came back: without it the reply
     // starts against your own message and the two read as one block of text.
-    this.add('');
-    for (const row of rows) this.add(`${blue(RAIL)} ${chalk.white(row)}`);
-    this.add('');
+    if (this.lines.at(-1)?.trim()) this.add('');
+    rows.forEach((row, i) => this.add(`${i ? ' ' : blue.bold(PROMPT)} ${chalk.white.bold(row)}`));
     this.add('');
     if (!silent) this.render();
   }
@@ -788,70 +800,20 @@ export class Screen {
    * So this is derived, never assumed.
    */
   headerHeight() {
-    return this.width() >= WORDMARK_NEEDS ? BANNER.length + 2 : 5;
+    return 2;
   }
 
   headerLines() {
     const width = this.width();
-    const inner = width - 2;              // between the borders
-
-    if (width < WORDMARK_NEEDS) {
-      // Too narrow for the wordmark: stack it rather than wrap it into noise.
-      const rows = [
-        `  ${blue.bold('U C O D E')}  ${dim(CREDIT)}`,
-        `  ${dim('dir'.padEnd(8))}${chalk.white(clip(shortenPath(this.facts.cwd ?? this.cwd, inner - 12), inner - 12))}`,
-      ];
-      return [boxTop(width), ...rows.map((r) => boxRow(r, width)), boxBottom(width)];
-    }
-
-    // Two spaces of padding, the wordmark, a gap, then the facts column.
-    //
-    // Only what you cannot work out by looking, and never what the status row
-    // already carries: how full the window is lives down there, and a second copy up here would be a second place to
-    // keep in sync for no reader who needed it. What is left is where you are,
-    // which branch that is on, which build you are running, and the two keys
-    // worth knowing before you have typed anything.
-    //
-    // Every row has something on it. Three blank rows and a credit floating
-    // under them read as a column that was meant to be filled and was not.
-    const room = Math.max(8, inner - BANNER_WIDTH - 6);
-    const value = (v) => clip(String(v), Math.max(4, room - 10));
-    const branch = this.facts.branch;
-
-    // The facts run together from the top with nothing between them, the credit
-    // sits on the last row, and whatever is left over is the gap between the
-    // two. Holding a row empty in the middle of the list — which is what a
-    // fixed six-row layout did when a fact was missing — reads as a line that
-    // failed to draw rather than as spacing.
-    const facts = [
-      ['dir', value(shortenPath(this.facts.cwd ?? this.cwd, room - 10))],
-      branch && ['branch', value(branch)],
-      VERSION && ['version', value(this.facts.update ? `${VERSION} → ${this.facts.update} next start` : VERSION)],
-      ['keys', value('/help · ctrl+o file · ctrl+b plan · esc stops')],
-    ].filter(Boolean).slice(0, BANNER.length - 1);
-
-    while (facts.length < BANNER.length - 1) facts.push(['', '']);
-    facts.push(['', CREDIT]);
-
-    const rows = BANNER.map((art, i) => {
-      const [label, text] = facts[i] ?? ['', ''];
-      const right = label
-        ? `${dim(label.padEnd(10))}${chalk.white(text)}`
-        : (text ? dim(text) : '');
-      return `  ${bannerPaint(i)(art)}   ${right}`;
-    });
-
-    // The frame is lit the way the wordmark inside it is: brightest along the
-    // top rule, settling to deep at the bottom. Eight rows of box for six of
-    // banner, so the borders take the two ends of the same ramp and the box
-    // reads as one object with a light above it rather than as a rule someone
-    // drew around a picture.
-    const depth = BANNER.length + 2;
-    return [
-      boxTop(width, bannerPaint(0, depth)),
-      ...rows.map((r, i) => boxRow(r, width, bannerPaint(i + 1, depth))),
-      boxBottom(width, bannerPaint(depth - 1, depth)),
-    ];
+    const name = ` ${blue('◆')} ${blue.bold('ucode')} ${dim(VERSION ? `v${VERSION}` : '')}`;
+    const credit = dim(CREDIT);
+    // The credit always stays; the folder gets whatever room is left, or none.
+    const room = width - visLen(name) - visLen(credit) - 6;
+    const branch = this.facts.branch ? `:${this.facts.branch}` : '';
+    const where = room >= 12 ? `   ${dim(clip(shortenPath(this.facts.cwd ?? this.cwd, room - branch.length) + branch, room))}` : '';
+    const left = name + where;
+    const gap = Math.max(2, width - visLen(left) - visLen(credit) - 1);
+    return [left + ' '.repeat(gap) + credit, ''];
   }
 
   // -- input box -----------------------------------------------------------
@@ -926,22 +888,23 @@ export class Screen {
     // Nothing typed yet: a quiet prompt where the text will go. The caret sits
     // on its first letter and typing replaces it.
     const empty = !this.buffer && !this.pendingPrompt;
-    const hint = !busy ? PLACEHOLDER
+    const hint = !busy ? (this.welcoming() ? `${PLACEHOLDER}   try: ${EXAMPLE}` : PLACEHOLDER)
       : (width >= WORKING_HINT_NEEDS ? WORKING_HINT : WORKING_HINT_SHORT);
+    const lead = busy ? dim(PROMPT) : blue.bold(PROMPT);
     const painted = rows.map((row, i) =>
       i === 0
-        ? boxRow(` ${empty ? dim(hint) : row}`, width, border)
-        : boxRow(` ${row}`, width, border)
+        ? composerRow(lead, empty ? dim(hint) : row, width)
+        : composerRow(' ', row, width)
     );
     return [
-      boxTop(width, border),
+      rule(width),
       ...painted,
       // A blank row between the two. Sitting directly under the caret, the
       // status read as a second line of the thing being typed; one row of air
       // separates what you are writing from what you are writing it with.
-      boxRow('', width, border),
-      boxRow(this.statusRow(width), width, border),
-      boxBottom(width, border),
+      rule(width),
+      ' ' + this.statusRow(width),
+      '',
     ];
   }
 
@@ -990,7 +953,9 @@ export class Screen {
    */
   percentChip() {
     const percent = Math.round(this.facts.percent ?? 0);
-    return percent >= 75 ? theme.warn(`${percent}%`) : dim(`${percent}%`);
+        const filled = Math.round(percent / 10);
+    const bar = blue('━'.repeat(filled)) + chalk.hex('#30363d')('━'.repeat(10 - filled));
+    return `${bar} ${percent >= 75 ? theme.warn(`${percent}%`) : dim(`${percent}%`)} ${dim('context')}`;
   }
 
   /**
@@ -1013,7 +978,7 @@ export class Screen {
     const now = Date.now();
     const since = this.activity?.start ?? this.status.since ?? 0;
     const running = this.busy() && since && now - since >= 1000;
-    const right = `${running ? `${dim(formatDuration(now - since))}   ` : ''}${this.percentChip()} `;
+    const right = `${running ? `${dim(formatDuration(now - since))}   ` : ''}${this.welcoming() ? dim('ctrl+p commands') : this.percentChip()} `;
     // Where a click on the bottom row still counts as hitting the mode chip.
     this.chipTo = 2 + visLen(chip);
     this.plusFrom = this.chipTo + 3;                     // after the two spaces
@@ -1084,12 +1049,30 @@ export class Screen {
     const [row, col] = this.caret();
     const width = this.width();
     const liveAt = this.activityRowAt();
+    if (this.shown) { if (liveAt) this.shown[liveAt - 1] = null; this.shown[this.rows - 2] = null; }
     this.output.write(
       PAINT_BEGIN + HIDE +
       (liveAt ? at(liveAt, 1) + CLEAR_LINE + padVis(this.activityLine(width), width) : '') +
-      at(this.rows - 1, 1) + CLEAR_LINE + boxRow(this.statusRow(width), width, this.borderPaint()) +
+      at(this.rows - 1, 1) + CLEAR_LINE + ' ' + this.statusRow(width) +
       at(row, col) + SHOW + PAINT_END
     );
+  }
+
+  /**
+   * The escape codes for the rows of a frame that differ from what is on
+   * screen. Writing all of them every time is what made typing flicker; a
+   * terminal only has to redraw the lines that changed.
+   */
+  changedRows(frame, width) {
+    if (!this.shown || this.shown.length !== this.rows) this.shown = new Array(this.rows).fill(null);
+    const out = [];
+    for (let i = 0; i < this.rows; i++) {
+      const line = padVis(frame[i] ?? '', width);
+      if (this.shown[i] === line) continue;
+      this.shown[i] = line;
+      out.push(at(i + 1, 1) + CLEAR_LINE + line);
+    }
+    return out;
   }
 
   /** opencode's keybinds: "<leader>u", "ctrl+r", "shift+tab", "none"; commas give alternatives. */
@@ -1762,6 +1745,27 @@ export class Screen {
         this.toggleMode();
         return;
 
+      case '\x10':  // ctrl+p — the command list, as typing / does
+        if (!this.buffer) { this.buffer = '/'; this.cursor = 1; }
+        break;
+
+      case '\x01':  // ctrl+a — start of the line
+        this.cursor = this.cursor ? this.buffer.lastIndexOf('\n', this.cursor - 1) + 1 : 0;
+        break;
+
+      case '\x05': { // ctrl+e — end of the line
+        const end = this.buffer.indexOf('\n', this.cursor);
+        this.cursor = end < 0 ? this.buffer.length : end;
+        break;
+      }
+
+      case '\x17': { // ctrl+w — delete the word before the cursor
+        const before = this.buffer.slice(0, this.cursor).replace(/\S+\s*$/, '');
+        this.buffer = before + this.buffer.slice(this.cursor);
+        this.cursor = before.length;
+        break;
+      }
+
       case '\x0f':  // ctrl+o — the "+ file" button, for terminals that send no clicks
         this.onAttach?.();
         return;
@@ -1886,10 +1890,7 @@ export class Screen {
     // The cursor is hidden for the duration of the paint. Without this it is
     // dragged through every line as the frame is written, which shows up as a
     // dot flickering above the input box on every keystroke.
-    const out = [PAINT_BEGIN, HIDE];
-    for (let i = 0; i < this.rows; i++) {
-      out.push(at(i + 1, 1) + CLEAR_LINE + padVis(frame[i] ?? '', width));
-    }
+    const out = [PAINT_BEGIN, HIDE, ...this.changedRows(frame, width)];
 
     const [row, col] = this.caret();
     out.push(at(row, col) + SHOW + PAINT_END);
@@ -1959,9 +1960,7 @@ export class Screen {
     const elapsed = this.intro ? Date.now() - this.intro : Infinity;
     g.art.forEach((line, i) => {
       const pad = ' '.repeat(Math.max(0, Math.floor((g.cols - line.length) / 2)));
-      frame[g.top + i] = pad + (g.big
-        ? bannerSweep(line, i, g.art.length, elapsed)
-        : blue.bold(line));
+      frame[g.top + i] = pad + (g.big ? bannerSweep(line, i, g.art.length, elapsed) : blue.bold(line));
     });
 
     const indent = ' '.repeat(g.left);
@@ -1979,22 +1978,21 @@ export class Screen {
     // Three things to try, aligned with the text inside the box above them.
     if (g.suggest) {
       const at = g.boxTop + g.boxRows + 1;
-      SUGGESTIONS.forEach((text, i) => {
-        const label = i === 0 ? 'try'.padEnd(SUGGEST_LABEL) : ' '.repeat(SUGGEST_LABEL);
-        frame[at + i] = `${indent} ${dim(sky(label))}${dim(clip(text, Math.max(8, g.boxWidth - SUGGEST_LABEL - 2)))}`;
-      });
+      // Where you are and the keys worth knowing, as opencode does under its box.
+      const where = this.facts.cwd ? shortenPath(this.facts.cwd, 32).replaceAll('\\', '/') + (this.facts.branch ? `:${this.facts.branch}` : '') : '';
+      const parts = [where && dim(where), `${sky('shift+tab')} ${dim('mode')}`, `${sky('ctrl+o')} ${dim('file')}`, `${sky('esc')} ${dim('stop')}`].filter(Boolean);
+      while (parts.length > 1 && visLen(parts.join('   ')) > g.boxWidth - 2) parts.pop();
+      frame[at] = `${indent} ${parts.join('   ')}`;
     }
 
     // The version, in the corner, and nothing else on the screen.
     if (VERSION) {
-      const tag = dim(`${CREDIT} · ${this.facts.update ? `v${VERSION} · v${this.facts.update} installed, starts next time` : `v${VERSION}`}`);
+      const mcp = this.facts.addons ? dim(`${this.facts.addons} MCP server${this.facts.addons === 1 ? '' : 's'} · `) : '';
+      const tag = mcp + dim(`${CREDIT} · ${this.facts.update ? `v${VERSION} · v${this.facts.update} installed, starts next time` : `v${VERSION}`}`);
       frame[this.rows - 1] = ' '.repeat(Math.max(0, g.cols - visLen(tag) - 2)) + tag;
     }
 
-    const out = [PAINT_BEGIN, HIDE];
-    for (let i = 0; i < this.rows; i++) {
-      out.push(at(i + 1, 1) + CLEAR_LINE + padVis(frame[i], g.cols));
-    }
+    const out = [PAINT_BEGIN, HIDE, ...this.changedRows(frame, g.cols)];
     const [row, col] = this.caret();
     out.push(at(row, col) + SHOW + PAINT_END);
     this.paintedBusy = this.busy();

@@ -36,6 +36,7 @@ function parseArgs(argv) {
     else if (a === '--help' || a === '-h') args.help = true;
     else if (a === '--version' || a === '-v') args.version = true;
     else if (a === '--print' || a === '-p') args.print = argv[i + 1] && !argv[i + 1].startsWith('-') ? argv[++i] : '-';
+    else if (a === '--continue' || a === '-c') args.continue = true;
     else if (a === '--json') args.json = true;
     else if (a === '--yes' || a === '-y') args.yes = true;
   }
@@ -48,6 +49,7 @@ async function usage() {
     `\n  ${blue('ucode')} — a terminal coding agent\n\n` +
     '  ucode [options]\n\n' +
     '    -C, --cwd <dir>    work in another directory\n' +
+    '    -c, --continue     pick up the last conversation in this folder\n' +
     '        --plan         start in plan mode: read and research, change nothing\n' +
     '        --debug        print stack traces when something breaks\n' +
     '    -p, --print <task> do one task with no keyboard, print the answer, exit\n' +
@@ -144,6 +146,7 @@ async function main() {
 
   const agent = new Agent({ cwd: args.cwd, debug: args.debug });
   if (args.plan) agent.ui.mode = 'plan';
+  agent.continueLast = args.continue;
 
   try {
     await agent.start();

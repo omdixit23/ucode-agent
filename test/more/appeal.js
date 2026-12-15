@@ -54,15 +54,14 @@ export default async function ({ test, section, ok, eq }) {
 
   section('the empty screen offers something');
 
-  await test('three things to try sit under the box before anything is said', () => {
+  await test('an example in the box and the keys under it, before anything is said', () => {
     const { screen, read } = fake(110, 30);
     read();
     screen.render();
     const painted = bare(read());
-    ok(painted.includes('try'), 'the label');
-    ok(painted.includes('build me a landing page'), 'something to build');
-    ok(painted.includes('explain what this project does'), 'something to understand');
-    ok(painted.includes('add a dark mode toggle'), 'something to change');
+    ok(/Ask anything…\s+try: (build me a landing page|explain what this project does|add a dark mode toggle)/.test(painted), 'one example');
+    ok(painted.includes('shift+tab mode'), 'the mode key');
+    ok(painted.includes('ctrl+p commands'), 'the commands key');
   });
 
   await test('they are gone the moment there is anything to look at', () => {
@@ -70,8 +69,8 @@ export default async function ({ test, section, ok, eq }) {
     screen.add('a first line of output');
     read();
     screen.render();
-    ok(!bare(read()).includes('build me a landing page'),
-      'a suggestion under a live session would be clutter');
+    ok(!bare(read()).includes('shift+tab mode'),
+      'key hints under a live session would be clutter');
   });
 
   await test('a terminal too short for them keeps the box instead', () => {
@@ -79,7 +78,7 @@ export default async function ({ test, section, ok, eq }) {
     read();
     screen.render();
     const painted = bare(read());
-    ok(!painted.includes('build me a landing page'), 'the suggestions are the part that gives way');
+    ok(!painted.includes('shift+tab mode'), 'the hints are the part that gives way');
     ok(painted.includes('Ask anything'), 'the box is not');
   });
 
@@ -198,19 +197,9 @@ export default async function ({ test, section, ok, eq }) {
     screen.header({ cwd: process.cwd(), model: 'a model', used: 0, limit: 100 });
     const rows = screen.headerLines().map(bare);
     const text = rows.join('\n');
-    ok(text.includes('dir'), 'where you are');
-    ok(text.includes('version'), 'which build this is');
-    ok(text.includes('keys'), 'how to get out of trouble');
-    ok(!text.includes('%'), 'how full the window is belongs on the status row, once');
-  });
+    ok(text.includes('ucode') && /v\d/.test(text), 'the name and which build this is');
 
-  await test('the header is framed in the same light as the wordmark inside it', () => {
-    const { screen } = fake(120, 30);
-    screen.header({ cwd: process.cwd(), model: 'a model', used: 0, limit: 100 });
-    const lines = screen.headerLines();
-    const colour = (s) => (/38;2;[\d;]+/.exec(s) ?? [''])[0];
-    ok(colour(lines[0]) !== colour(lines.at(-1)),
-      'the top rule is lit and the bottom one has settled');
+    ok(!text.includes('%'), 'how full the window is belongs on the status row, once');
   });
 
   chalk.level = level;

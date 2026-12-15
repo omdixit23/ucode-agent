@@ -171,6 +171,9 @@ function fakeScreen(cols = 100, rows = 30) {
   s.cols = cols;
   s.rows = rows;
   s.setFacts({ cwd: 'C:/projects/app', model: 'Model X', title: 'A session', percent: 4 });
+  // These tests read whole frames; forget what is on screen so each render paints all of it.
+  const render = s.render.bind(s);
+  s.render = () => { s.shown = null; render(); };
   return { screen: s, written };
 }
 
@@ -332,6 +335,7 @@ await test('coloured lines keep their colours — only cursor-moving escapes go'
 
 await test('it carries the mode and the percentage — never the model, and nothing else', () => {
   const { screen } = fakeScreen();
+  screen.welcoming = () => false; // the start screen shows no context number
   const row = bare(screen.statusRow());
   ok(row.includes('BUILD'), `no mode in "${row}"`);
   ok(!row.includes('Model X'), `which AI it is stays out of "${row}"`);
@@ -342,8 +346,9 @@ await test('it carries the mode and the percentage — never the model, and noth
 
 await test('the percentage is pinned to the right edge', () => {
   const { screen } = fakeScreen(100);
+  screen.welcoming = () => false; // the start screen shows no context number
   const row = bare(screen.statusRow());
-  eq(row.trimEnd().endsWith('4%'), true, `"${row}" should end with the percentage`);
+  eq(row.trimEnd().endsWith('4% context'), true, `"${row}" should end with the percentage`);
   eq(visLen(screen.statusRow()), 98, 'the row fills the width between the borders');
 });
 
@@ -357,14 +362,15 @@ await test('the mode switches the chip', () => {
 
 await test('a busy turn leaves the status row alone — the work has its own line', () => {
   const { screen } = fakeScreen(110);
+  screen.welcoming = () => false; // the start screen shows no context number
   screen.status = { busy: true, text: 'Writing src/App.jsx', frame: 0, since: Date.now() - 7000 };
 
   const row = bare(screen.statusRow());
   ok(!row.includes('Writing src/App.jsx'), `the box you type into is not where work is reported: "${row}"`);
   ok(!row.includes('esc to stop'));
-  ok(row.trimEnd().endsWith('4%'), 'the percentage keeps its place while working');
+  ok(row.trimEnd().endsWith('4% context'), 'the percentage keeps its place while working');
   ok(row.includes('BUILD'), 'the mode keeps its place too');
-  ok(/\s{2,}4% $/.test(row), `the number needs a gap in front of it: "${row.slice(-30)}"`);
+  ok(/━+ 4% context $/.test(row), `the number sits after its meter: "${row.slice(-30)}"`);
   ok(row.includes('7s'), `how long the turn has taken belongs in the box: "${row}"`);
 
   const live = bare(screen.activityLine());
@@ -389,25 +395,34 @@ await test('the live line is the last line of the conversation, not a fixture', 
 
 await test('a narrow terminal drops the spinner text before it collides', () => {
   const { screen } = fakeScreen(52);
+  screen.welcoming = () => false; // the start screen shows no context number
   screen.status = { busy: true, text: 'Writing a file with a very long name.jsx', frame: 0, since: Date.now() - 3000 };
   const row = screen.statusRow();
   eq(visLen(row), 50, 'still exactly the inner width');
-  ok(bare(row).trimEnd().endsWith('4%'), 'the percentage survives at any width');
+  ok(bare(row).trimEnd().endsWith('4% context'), 'the percentage survives at any width');
 });
 
-await test('it lives inside the input box, with a blank row above it', () => {
+await test('it sits under the composer, between quiet rules', () => {
   const { screen } = fakeScreen(100, 30);
   const box = screen.inputBox();
-  eq(box.length, 5, 'top border, the typed line, a blank row, the status, bottom border');
-  ok(bare(box[0]).startsWith('╭'));
-  ok(/^│\s+\S/.test(bare(box[1])), 'the typed line');
+  eq(box.length, 5, 'rule, the typed line, rule, the status, a margin');
+  ok(bare(box[0]).startsWith('─'));
+  ok(/^❯\s+\S/.test(bare(box[1])), 'the typed line, behind the prompt');
   screen.pendingPrompt = 'go ahead? [y/N]';
   ok(bare(screen.inputBox()[1]).includes('go ahead? [y/N]'), 'a question keeps its first letter');
   screen.pendingPrompt = null;
-  ok(/^│\s+│$/.test(bare(box[2])), 'a blank row separating the two');
+  ok(/^─+$/.test(bare(box[2])), 'a rule closing the draft');
   ok(bare(box[3]).includes('BUILD'), 'the status row');
-  ok(bare(box[3]).startsWith('│') && bare(box[3]).endsWith('│'), 'framed on both sides');
-  ok(bare(box[4]).startsWith('╰'));
+  eq(bare(box[4]), '', 'a clear bottom margin');
+});
+
+await test('a second render with nothing changed writes no rows', () => {
+  const { screen, written } = fakeScreen(100, 30);
+  screen.add('line');
+  Screen.prototype.render.call(screen);
+  written.length = 0;
+  Screen.prototype.render.call(screen);
+  eq(frameRows(written.join('')).length, 0, 'only changed rows are redrawn');
 });
 
 await test('the frame is still exactly as tall as the terminal', () => {
@@ -430,7 +445,7 @@ await test('there is always a clear row between the conversation and the input b
   screen.render();
   const rows = frameRows(written.join('')).map(bare);
 
-  const top = rows.findLastIndex((r) => r.startsWith('╭'));
+  const top = rows.findIndex((r) => r.startsWith('─'));
   ok(top > 0, 'the input box should be on screen');
   eq(rows[top - 1].trim(), '', 'the row above the input box must be empty');
   ok(rows[top - 2].includes('output line'), 'and the conversation runs right up to that gap');
@@ -468,8 +483,8 @@ await test('the header carries only where you are and how to get help', () => {
   ok(!/\d+%/.test(header), `a percentage is still in the header:\n${header}`);
   ok(!/session/i.test(header), `the session row is still in the header:\n${header}`);
   ok(!header.includes('A session'), 'the session title should be gone');
-  ok(header.includes('dir'), 'the directory should stay');
-  ok(header.includes('/help'), 'the keys should stay');
+  ok(header.includes('ucode'), 'the name stays');
+  eq(screen.headerLines().length, 2, 'one line and a gap, not a banner');
 });
 
 await test('the start screen shows until something is said, and parks the caret in its box', () => {
@@ -1157,10 +1172,10 @@ await test('the label names the kind of work, so a run of it folds into one line
   // text between the reader and the answer.
   eq(describe('read_file', { path: 'a.js' }), 'Reading files');
   eq(describe('read_files', { paths: ['a.js', 'b.js'] }), 'Reading files');
-  eq(describe('write_file', { path: 'only.js' }), 'Writing app');
-  eq(describe('batch_write', { files: [{ path: 'only.js' }] }), 'Writing app');
-  eq(describe('edit_file', { path: 'a.js' }), 'Writing app');
-  eq(describe('multi_edit', { path: 'a.js', edits: [1, 2] }), 'Writing app');
+  eq(describe('write_file', { path: 'only.js' }), 'Writing code');
+  eq(describe('batch_write', { files: [{ path: 'only.js' }] }), 'Writing code');
+  eq(describe('edit_file', { path: 'a.js' }), 'Writing code');
+  eq(describe('multi_edit', { path: 'a.js', edits: [1, 2] }), 'Writing code');
   // A command still says which command: that is the one thing you cannot
   // reconstruct from anywhere else on screen.
   eq(describe('run_command', { command: 'npm test' }), 'Running npm test');
