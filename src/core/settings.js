@@ -21,6 +21,7 @@
  */
 
 import { spawn } from 'node:child_process';
+import { withoutKeys } from './providers.js';
 import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
@@ -137,7 +138,7 @@ export function runHook(command, { cwd, files = [], env = {}, timeout = 30_000 }
     try {
       child = spawn(line, {
         cwd, shell: true, windowsHide: true,
-        env: { ...process.env, ...env, UCODE_FILES: files.join('\n') },
+        env: { ...withoutKeys(process.env), ...env, UCODE_FILES: files.join('\n') },
       });
     } catch (err) {
       resolve({ code: -1, output: err.message });

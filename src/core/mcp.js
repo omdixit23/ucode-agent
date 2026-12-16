@@ -20,6 +20,7 @@
  */
 
 import { spawn } from 'node:child_process';
+import { withoutKeys } from './providers.js';
 import os from 'node:os';
 import path from 'node:path';
 import { readJson, writeJson } from './settings.js';
@@ -138,7 +139,7 @@ class StdioLink {
     this.pending = new Map();
     this.next = 1;
     const args = (spec.args ?? []).map(expand);
-    const env = { ...process.env, ...expandAll(spec.env) };
+    const env = { ...withoutKeys(process.env), ...expandAll(spec.env) };
     // npx and friends are .cmd files on Windows, which only a shell can start.
     this.child = process.platform === 'win32'
       ? spawn([spec.command, ...args].map(winQuote).join(' '), { cwd, env, shell: true, windowsHide: true })

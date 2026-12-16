@@ -41,63 +41,7 @@ every conversation on disk. If it helps you, a ⭐ helps other people find it.
 | **Pops up** | type `/` for a live list of commands; questions, pickers, `/help`, `/stats`, `/mcp` and the rest open over the input box, not in the chat |
 | **Restyles** | itself and your terminal, when you ask: "make ucode orange and my terminal navy" |
 | **Automates** | `ucode -p "task" --json` for scripts and CI; `npm run eval` runs ten real jobs |
-| **Stays free** | no key and no account: 100 free messages a day, or no limit with your own free key (`/key`) — or Ollama, offline |
-
-It opens on a quiet screen — the name, the place to type, and the version in the
-corner:
-
-```
-                     ██╗   ██╗ ██████╗ ██████╗ ██████╗ ███████╗
-                     ██║   ██║██╔════╝██╔═══██╗██╔══██╗██╔════╝
-                     ██║   ██║██║     ██║   ██║██║  ██║█████╗
-                     ██║   ██║██║     ██║   ██║██║  ██║██╔══╝
-                     ╚██████╔╝╚██████╗╚██████╔╝██████╔╝███████╗
-                      ╚═════╝  ╚═════╝ ╚═════╝ ╚═════╝ ╚══════╝
-
-
-  ╭──────────────────────────────────────────────────────────────────────────────╮
-  │ Ask anything…                                                                │
-  │                                                                              │
-  │  BUILD                                                                    0% │
-  ╰──────────────────────────────────────────────────────────────────────────────╯
-
-   try   build me a landing page for a coffee shop
-         explain what this project does and how it fits together
-         add a dark mode toggle that remembers the choice
-
-
-                                             made and tested by om dixit · v1.73.0
-```
-
-A light crosses the wordmark once as it opens, and the three lines under the box
-are there so an empty screen has something to say. Once you are talking, each
-message you send is marked down its left edge in the same blue as the input, so
-your own words are easy to find in a long session — and each step the agent
-takes carries the shape of the work: a hollow diamond to look, a filled one to
-change, an arrow to run.
-
-```
-▌ build a notes dashboard
-
-◇ Read 3 files
-◆ Writing index.html +148 -0
-▸ Running npm run dev
-
-The dashboard is at http://localhost:3000, and `npm run dev` brings it back up.
-
-╭──────────────────────────────────────────────────────────────────────────────────╮
-│ now add a dark mode toggle                                                       │
-│                                                                                  │
-│  BUILD                                                                        4% │
-╰──────────────────────────────────────────────────────────────────────────────────╯
-```
-
-The status sits inside the input box because it describes the thing you are
-typing into. Two facts, no more: the live mode, and how full the context window
-is. The percentage turns amber at 75%, which is where
-older turns start being folded into a summary. While a turn is running the
-middle of that row carries the spinner and the way out of it, and hands the
-space straight back when it finishes.
+| **Stays free** | no key and no account: 100 free messages a day, or your own provider and any of its models (`/key`) — or Ollama, offline |
 
 ## Install
 
@@ -125,17 +69,21 @@ day; the day starts with your first message and lasts 24 hours. A message is
 one thing you ask, however many steps ucode takes to do it. When 20 or fewer
 are left, the status line says so.
 
-**No limit: add your own free key.** Type `/key` and paste a free key from
-NVIDIA (build.nvidia.com → "Get API Key") or OpenRouter (openrouter.ai/keys).
-ucode checks it and saves it for you; there is no file to edit. `/key remove`
-goes back to the free service. A brand-new install asks which you want on its
-first start.
+**Or your own provider.** A brand-new install asks first: the free shared
+service, or one of 12 providers — OpenRouter, NVIDIA, Google AI, Groq,
+Cerebras, Mistral and GitHub Models (all with free tiers), Ollama and LM Studio
+(offline, no key), or OpenAI, Anthropic and DeepSeek (paid). Pick one, paste
+your key, and choose from that provider's own model list, free models first;
+type to search it. ucode then talks to that provider directly, on that
+provider's limits. `/key` changes provider, `/model` changes model, `/key
+remove` goes back to the free service. Keys are saved only on your computer, in
+`~/.ucode/.env`.
 
 ### Privacy
 
 Your messages and code go through ucode's relay to free AI services from
-**NVIDIA** and **OpenRouter**. The relay stores nothing. Your own key, if you
-added one, is sent with each request and never stored. A random id made on your
+**NVIDIA** and **OpenRouter**. The relay stores nothing. With your own
+provider, ucode skips the relay and talks to that provider directly. A random id made on your
 computer counts your free messages; nothing personal is sent. `/privacy` shows
 this in ucode.
 
@@ -430,7 +378,8 @@ Everything after the frontmatter is the instruction.
 | `/mcp` | connected MCP servers and their tools — `/mcps` too |
 | `/compact` | summarize earlier turns now, to free up room |
 | `/rename <name>` | give this conversation a name |
-| `/key [remove]` | add your own free NVIDIA or OpenRouter key: no daily limit |
+| `/key [remove]` | free shared service, or your own provider and key |
+| `/model [name]` | pick one of your provider's models (free ones first) |
 | `/privacy` | where your messages and code go |
 | `/permissions [ask\|auto]` | ask before every command, or run them; what is always allowed |
 | `/theme [what]` | change how ucode or your terminal looks — or just ask in words |
@@ -559,6 +508,64 @@ free and offline:
 UCODE_BASE_URL=http://localhost:11434/v1 UCODE_MODEL=name ucode
 ```
 
+## How it looks
+
+It opens on a quiet screen — the name, the place to type, and the version in the
+corner:
+
+```
+                     ██╗   ██╗ ██████╗ ██████╗ ██████╗ ███████╗
+                     ██║   ██║██╔════╝██╔═══██╗██╔══██╗██╔════╝
+                     ██║   ██║██║     ██║   ██║██║  ██║█████╗
+                     ██║   ██║██║     ██║   ██║██║  ██║██╔══╝
+                     ╚██████╔╝╚██████╗╚██████╔╝██████╔╝███████╗
+                      ╚═════╝  ╚═════╝ ╚═════╝ ╚═════╝ ╚══════╝
+
+
+  ╭──────────────────────────────────────────────────────────────────────────────╮
+  │ Ask anything…                                                                │
+  │                                                                              │
+  │  BUILD                                                                    0% │
+  ╰──────────────────────────────────────────────────────────────────────────────╯
+
+   try   build me a landing page for a coffee shop
+         explain what this project does and how it fits together
+         add a dark mode toggle that remembers the choice
+
+
+                                             made and tested by om dixit · v1.74.0
+```
+
+A light crosses the wordmark once as it opens, and the three lines under the box
+are there so an empty screen has something to say. Once you are talking, each
+message you send is marked down its left edge in the same blue as the input, so
+your own words are easy to find in a long session — and each step the agent
+takes carries the shape of the work: a hollow diamond to look, a filled one to
+change, an arrow to run.
+
+```
+▌ build a notes dashboard
+
+◇ Read 3 files
+◆ Writing index.html +148 -0
+▸ Running npm run dev
+
+The dashboard is at http://localhost:3000, and `npm run dev` brings it back up.
+
+╭──────────────────────────────────────────────────────────────────────────────────╮
+│ now add a dark mode toggle                                                       │
+│                                                                                  │
+│  BUILD                                                                        4% │
+╰──────────────────────────────────────────────────────────────────────────────────╯
+```
+
+The status sits inside the input box because it describes the thing you are
+typing into. Two facts, no more: the live mode, and how full the context window
+is. The percentage turns amber at 75%, which is where
+older turns start being folded into a summary. While a turn is running the
+middle of that row carries the spinner and the way out of it, and hands the
+space straight back when it finishes.
+
 ## How it thinks
 
 - **Thinking levels.** ucode asks for a little on every step (it costs nothing on a straightforward
@@ -610,7 +617,7 @@ ucode [options]
 Environment overrides: `UCODE_WORKER_STEPS`, `UCODE_MAX_CONTEXT_TOKENS`,
 `UCODE_MAX_STEPS`, `UCODE_MAX_TOOL_OUTPUT`, `UCODE_REQUEST_TIMEOUT_MS`,
 `UCODE_STALL_MS` (how long a silent reply is waited on before asking again, 60s),
-`UCODE_KEY` (your own free key; `/key` sets it), `UCODE_BASE_URL`, `UCODE_MODEL` and `UCODE_API_KEY` (a server of your own), `UCODE_NO_UPDATE`, `UCODE_THINK=0`, `UCODE_DESIGN_CHECK=0`,
+`UCODE_PROVIDER`, `UCODE_KEY_<PROVIDER>` and `UCODE_MODEL` (your own provider; `/key` and `/model` set them), `UCODE_BASE_URL`, `UCODE_MODEL` and `UCODE_API_KEY` (a server of your own), `UCODE_NO_UPDATE`, `UCODE_THINK=0`, `UCODE_DESIGN_CHECK=0`,
 `UCODE_RPM` (requests a minute before pacing, 0 = off), `UCODE_RIPGREP=0`.
 
 Search uses ripgrep (`rg`) when it is installed — much faster on a big
@@ -625,7 +632,8 @@ one, ucode answers from what it knows and says that it could not check.
 ucode.js              the command: arguments in, Agent out
 src/core/loop.js      the agent loop, the system prompt, the slash commands
 src/core/provider.js  the only file that knows which provider answers
-src/core/account.js   your free-message count, /key and the random id
+src/core/account.js   your free-message count and the random id
+src/core/providers.js your own provider: keys, model lists, /key and /model
 src/core/history.js   sessions on disk
 src/core/window.js    folding a long conversation to fit
 src/core/skills.js    loading skills, and deciding which load themselves

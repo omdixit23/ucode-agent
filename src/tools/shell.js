@@ -11,6 +11,7 @@
  */
 
 import { spawn } from 'node:child_process';
+import { withoutKeys } from '../core/providers.js';
 import { openSync, closeSync, readFileSync, writeFileSync, rmSync, lstatSync, existsSync, mkdirSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -147,7 +148,7 @@ const KILLS_EVERYTHING =
  */
 export function childEnv(base = process.env) {
   return {
-    ...base,
+    ...withoutKeys(base),
     CI: '1',
     npm_config_yes: 'true',
     npm_config_fund: 'false',

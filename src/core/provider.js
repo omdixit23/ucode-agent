@@ -26,6 +26,7 @@ import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import { accountHeaders, readQuota } from './account.js';
+import { activeProvider, applyProvider, moveOldKey } from './providers.js';
 import OpenAI from 'openai';
 import { jsonrepair } from 'jsonrepair';
 import { Failure } from './failure.js';
@@ -47,6 +48,8 @@ export const SERVICE = 'https://ucode-relay.omdixit.workers.dev';
 dotenv.config({ path: join(process.cwd(), '.env'), quiet: true });
 dotenv.config({ path: ENV_FILE, quiet: true });
 dotenv.config({ path: join(PACKAGE_ROOT, '.env'), quiet: true });
+moveOldKey();
+applyProvider();
 
 /** Seconds to wait on successive rate limits that come with no retry-after. */
 const RATE_LIMIT_BACKOFF = [5, 10, 20];
@@ -344,7 +347,7 @@ function fromService({ code, retry_after: after, reset_at: reset }) {
       return {
         kind: 'user_limit',
         failed: "You've used today's 100 free messages.",
-        fix: `They come back${resetAt ? ` at ${clock(resetAt)}` : ' within a day'}. To keep going now, add your own free NVIDIA or OpenRouter key: /key`,
+        fix: `They come back${resetAt ? ` at ${clock(resetAt)}` : ' within a day'}. To keep going now, run ucode on your own provider (many have free tiers): /key`,
       };
     }
     case 'bad_key':
@@ -354,7 +357,7 @@ function fromService({ code, retry_after: after, reset_at: reset }) {
       return {
         kind: 'rate_limit',
         failed: 'Today\'s free requests are used up. Everyone using ucode shares them.',
-        fix: resetAt ? `They start again at ${clock(resetAt)}. Nothing is wrong on your computer.` : 'They start again once a day. Nothing is wrong on your computer.',
+        fix: `${resetAt ? `They start again at ${clock(resetAt)}.` : 'They start again once a day.'} To keep going now, run ucode on your own provider (many have free tiers): /key`,
         detail: { daily: true, resetAt },
       };
     }
@@ -426,7 +429,7 @@ export function explain(err, stopped = false) {
   const body = bodyOf(err);
   const detail = String(body?.error?.message ?? err?.message ?? err);
   const own = customProvider();
-  const who = own ? 'The server at UCODE_BASE_URL' : 'The AI service';
+  const who = own ? (activeProvider() ? activeProvider().name : 'The server at UCODE_BASE_URL') : 'The AI service';
   const failure = (fields) => new Failure({ attempted: ASKING, cause: err, ...fields });
 
   // The useful text is often not on the error itself. undici reports a socket
@@ -509,7 +512,7 @@ export function explain(err, stopped = false) {
   }
 
   if (status === 400 && /tool calling.*not supported/i.test(detail)) {
-    return failure({ kind: 'no_tool_support', failed: `${who} cannot call tools, which ucode needs for every task.`, fix: 'Point UCODE_MODEL at one that can.' });
+    return failure({ kind: 'no_tool_support', failed: `${who} cannot call tools, which ucode needs for every task.`, fix: activeProvider() ? '/model picks one that can.' : 'Point UCODE_MODEL at one that can.' });
   }
 
   if (status === 400 && !TRANSIENT.test(detail)) {
@@ -523,7 +526,7 @@ export function explain(err, stopped = false) {
   // On another server a 404 is nearly always a model name with a typo.
   if (status === 404 || (own && /does not exist|model.*not found|decommissioned/i.test(raw))) {
     return own
-      ? failure({ kind: 'bad_model', failed: `${who} has nothing for that request (HTTP 404).`, fix: 'Check UCODE_BASE_URL and UCODE_MODEL.' })
+      ? failure({ kind: 'bad_model', failed: `${who} has nothing for that request (HTTP 404).`, fix: activeProvider() ? '/model picks another model.' : 'Check UCODE_BASE_URL and UCODE_MODEL.' })
       : failure(fromService({ code: 'not_found' }));
   }
 

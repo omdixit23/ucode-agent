@@ -262,7 +262,8 @@ export default async function ({ test, section, ok, eq }) {
       }
     };
     walk('src');
-    const names = /gemini|gemma|deepseek|aistudio|flash-lite|\bglm\b|\bkimi\b|\bqwen|\bllama\d/i;
+    // DeepSeek and Google AI Studio are named as providers you can pick (/key), not as what answers.
+    const names = /gemini|gemma|flash-lite|\bglm\b|\bkimi\b|\bqwen|\bllama\d/i;
     // Hashed, so that checking for a name does not publish it.
     // The companies are named (/privacy says where your code goes); the models are not.
     const hidden = new Set(['1d1d155e75844591', '751a16d8cb41ea83', '4016c3db3bc3c731', '2c348893efb2316e', '6749675d80a1faa7']);

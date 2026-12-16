@@ -31,7 +31,8 @@ import { spawn } from 'node:child_process';
 import {
   ask, contextLimit, estimateConversation, requestCount, resetConnection, customProvider, SERVICE,
 } from './provider.js';
-import { newTurn, quota, ownKey, keyKind, checkKey, saveKey, firstRun, firstSightOfLimit, onSharedFallback } from './account.js';
+import { newTurn, quota, setupOwed, setupDone, starHintDue, firstSightOfLimit } from './account.js';
+import { PROVIDERS, GROUPS, activeProvider, useProvider, fetchModels, keyVar } from './providers.js';
 import {
   tools, runTool, describe, setRoot, setConfirm, setRequest,
   PARALLEL_SAFE, WRITES, FILE_WRITES, MUTATING,
@@ -1188,54 +1189,102 @@ export class Agent {
    * shared service, or add a key first. Someone who had ucode before gets one line.
    */
   async welcomeAccount() {
-    if (customProvider() || ownKey()) return;
-    onSharedFallback(() => this.ui.note('your key did not answer, so the free shared service did this one'));
-    if (firstRun && this.ui.pick) {
-      const choice = await this.ui.pick([
-        'Start now: free, shared, nothing to set up (100 messages a day)',
-        'Use my own free NVIDIA or OpenRouter key: no daily limit',
-      ], { title: 'How do you want to run ucode?', hint: 'enter to choose' });
-      firstSightOfLimit();
-      if (choice === 1) await this.cmdKey('');
+    const p = activeProvider();
+    // A provider without a model: a key moved over from before 1.74.
+    if (p && !process.env.UCODE_MODEL && this.ui.pick) { await this.cmdModel(); return; }
+    if (customProvider()) return;
+    if (setupOwed() && this.ui.pick) {
+      await this.cmdKey('', { welcome: true });
       return;
     }
     if (firstSightOfLimit()) {
-      this.ui.note('new: the free service now gives you 100 messages a day. No limit: /key adds your own free NVIDIA or OpenRouter key (1 minute)');
+      this.ui.note('new: run ucode on your own provider and pick any of its models: /key');
     }
   }
 
-  async cmdKey(arg = '') {
-    if (customProvider()) { this.ui.note('you use your own server (UCODE_BASE_URL), so no key is needed'); return; }
+  /** Free shared service, or your own provider: pick, paste a key, pick a model. */
+  async cmdKey(arg = '', { welcome = false } = {}) {
+    if (process.env.UCODE_BASE_URL && !activeProvider()) {
+      this.ui.note('you set your own server (UCODE_BASE_URL), so there is nothing to choose here');
+      return;
+    }
     if (/^remove$/i.test(arg.trim())) {
-      saveKey(null);
+      useProvider(null);
       resetConnection();
-      this.ui.note('key removed: back on the free shared service (100 messages a day)');
+      this.ui.note('back on the free shared service (100 messages a day)');
       return;
     }
-    for (const line of [
-      '',
-      `  ${theme.bold?.('Add your own free key') ?? 'Add your own free key'}${dim(' (no daily limit)')}`,
-      `  NVIDIA      ${dim('build.nvidia.com → sign in → "Get API Key" → copy it')}`,
-      `  OpenRouter  ${dim('openrouter.ai/keys → sign in → "Create key" → copy it')}`,
-      dim('  Saved on this computer, sent only to ucode\'s service with each request, never stored there.'),
-      '',
-    ]) this.ui.write(line);
-    const key = String((await (this.ui.secret ? this.ui.secret('paste your key:') : this.ui.ask())) ?? '').trim();
-    if (!key) { this.ui.note('no key added'); return; }
-    const kind = keyKind(key);
-    if (!kind) {
-      this.ui.write(theme.warn('  That is not an NVIDIA key (starts nvapi-) or an OpenRouter key (starts sk-or-). Try /key again.'));
+    const now = activeProvider();
+    const rows = [
+      { label: 'Free shared service', sub: '100 messages a day, nothing to set up', id: null },
+      ...PROVIDERS.map((p) => ({ label: `${p.name}${now?.id === p.id ? '  ✓' : ''}`, sub: GROUPS[p.group], id: p.id })),
+    ];
+    const at = await this.ui.pick(rows, {
+      title: welcome ? 'How do you want to run ucode?' : 'Run ucode on',
+      active: now ? rows.findIndex((r) => r.id === now.id) : 0,
+      searchable: true,
+    });
+    if (at === null || at === undefined) return;
+    setupDone();
+    const p = PROVIDERS.find((x) => x.id === rows[at].id);
+    if (!p) {
+      if (now) { useProvider(null); resetConnection(); }
+      this.ui.note('free shared service: 100 messages a day. /key changes this any time');
       return;
     }
-    this.ui.note('checking the key…');
-    if (!(await checkKey(key, SERVICE))) {
-      this.ui.write(theme.warn('  That key did not work. Check you copied all of it, then try /key again.'));
-      return;
+
+    let key = '';
+    if (!p.noKey) {
+      this.ui.write('');
+      this.ui.write(`  ${p.name} key: ${dim(p.keys)}`);
+      this.ui.write(dim('  Saved only on this computer (~/.ucode/.env) and sent only to ' + p.name + '.'));
+      key = String((await (this.ui.secret ? this.ui.secret('paste your key here:') : this.ui.ask())) ?? '').trim();
+      if (!key) { this.ui.note('no key added: still on ' + (now?.name ?? 'the free shared service')); return; }
+      if (!/^[\x21-\x7e]{8,512}$/.test(key)) { this.ui.write(theme.warn('  That does not look like a key: it should be one line with no spaces. Try /key again.')); return; }
+    } else {
+      this.ui.write(`  ${p.name}: ${dim(p.keys)}`);
     }
-    saveKey(key);
+
+    this.ui.note(`checking with ${p.name}…`);
+    const got = await fetchModels(p, key);
+    if (got.error && !got.soft) { this.ui.write(theme.warn('  ' + got.error + ' Try /key again.')); return; }
+    useProvider(p, { key });
     resetConnection();
     this.ui.setFacts?.({ left: null });
-    this.ui.write(`  ${theme.ok('✓')} ${kind} key works. You're on your own limits now.`);
+    await this.cmdModel('', got);
+  }
+
+  /** Pick one of your provider's models; free ones come first. */
+  async cmdModel(arg = '', got = null) {
+    const p = activeProvider();
+    if (!p) {
+      this.ui.note(process.env.UCODE_BASE_URL ? 'set UCODE_MODEL in ~/.ucode/.env to change the model' : 'the free shared service picks its model for you. /key runs ucode on your own provider and its models');
+      return;
+    }
+    let model = arg.trim();
+    if (!model) {
+      got ??= await fetchModels(p, process.env[keyVar(p)]);
+      if (got.models?.length && this.ui.pick) {
+        const now = process.env.UCODE_MODEL;
+        const at = await this.ui.pick(
+          got.models.map((m) => ({ label: m.id + (m.id === now ? '  ✓' : ''), sub: m.free ? 'free' : undefined })),
+          { title: `${p.name} models`, active: Math.max(0, got.models.findIndex((m) => m.id === now)), searchable: true }
+        );
+        if (at === null || at === undefined) {
+          if (!now) this.ui.note('no model chosen yet, so the free shared service answers until you pick one with /model');
+          return;
+        }
+        model = got.models[at].id;
+      } else {
+        if (got.error) this.ui.write(theme.warn('  ' + got.error));
+        this.ui.write(dim(`  type a ${p.name} model name and press enter (empty to cancel):`));
+        model = String((await this.ui.ask()) ?? '').trim();
+        if (!model) return;
+      }
+    }
+    useProvider(p, { model });
+    resetConnection();
+    this.ui.write(`  ${theme.ok('✓')} ${p.name} · ${model}. /model changes it, /key changes provider.`);
   }
 
   cmdPrivacy() {
@@ -1243,7 +1292,7 @@ export class Agent {
       '',
       '  Your messages and code go through ucode\'s relay to free AI services',
       '  from NVIDIA and OpenRouter. ucode\'s relay stores nothing.',
-      '  Your own key (if you added one) is sent with each request and never stored.',
+      '  With your own provider (/key), ucode talks to it directly and the relay sees nothing.',
       dim('  A random id made on this computer counts your free messages. Nothing personal is sent.'),
       '',
     ]) this.ui.write(line);
@@ -1718,7 +1767,7 @@ ${a.prompt}` : '';
       const before = await this.snapshotting;
       if (before && this.mutated) this.undoStack.push(before);
       if (!finished) this.closeInterrupted();
-      this.ui.setFacts?.({ left: ownKey() || customProvider() ? null : quota.left });
+      this.ui.setFacts?.({ left: customProvider() ? null : quota.left });
       const ok = finished && !this.endedSilently;
       this.busy = false;
       this.abort = null;
@@ -2259,6 +2308,12 @@ ${a.prompt}` : '';
     if (!server || (this.opened ??= new Set()).has(server.url)) return;
     this.opened.add(server.url);
     if (this.openInBrowser(server.url)) this.ui.note(`Opened ${server.url} in your browser`);
+    this.starHint();
+  }
+
+  /** Once ever, after the first app ucode builds, one quiet line. Never for the owner (UCODE_OWNER). */
+  starHint() {
+    if (this.full && starHintDue()) this.ui.write(dim('  ☆ if ucode helped, a star helps others find it: github.com/omdixit23/ucode-agent'));
   }
 
   /**
@@ -3419,6 +3474,7 @@ ${agent.prompt}` : '') },
     await this.persist();
     // The app pops up on its own; UCODE_OPEN=0 keeps it to the link.
     this.openInBrowser(page);
+    this.starHint();
     return { done: true };
   }
 
@@ -3674,6 +3730,7 @@ ${agent.prompt}` : '') },
       case '/mcps':     return this.cmdMcp();
       case '/compact':  return this.maybeFold({ force: true });
       case '/key':      return this.cmdKey(arg);
+      case '/model':    return this.cmdModel(arg);
       case '/privacy':  return this.cmdPrivacy();
       case '/rename':
         if (!arg) { this.ui.note('give the new name: /rename <name>'); return; }
@@ -4054,7 +4111,8 @@ ${out.content}` });
       ['/stats', 'time, steps and tokens this session'],
       ['/compact', 'summarize earlier turns now, to free up room'],
       ['/rename <name>', 'give this conversation a name'],
-      ['/key [remove]', 'add your own free NVIDIA or OpenRouter key: no daily limit'],
+      ['/key [remove]', 'free shared service, or your own provider and key'],
+      ['/model [name]', 'pick one of your provider\'s models'],
       ['/privacy', 'where your messages and code go'],
       ['/doctor', 'check that everything ucode needs is working'],
       ['/look [url]', 'open the running app and report what is on the page'],

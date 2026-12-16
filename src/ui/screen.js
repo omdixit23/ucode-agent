@@ -65,7 +65,7 @@ export const COMMANDS = [
   '/help', '/session', '/sessions', '/resume',
   '/new', '/remember', '/skills', '/clear', '/search', '/copy', '/exit',
   '/stats', '/doctor', '/deploy', '/look', '/undo', '/redo', '/fork', '/export', '/children', '/agent',
-  '/init', '/diff', '/commit', '/review', '/mcp', '/permissions', '/theme', '/compact', '/rename', '/status', '/key', '/privacy',
+  '/init', '/diff', '/commit', '/review', '/mcp', '/permissions', '/theme', '/compact', '/rename', '/status', '/key', '/model', '/privacy',
 ];
 
 /** Default keybinds, opencode's names and keys; settings "keybinds" override. */
@@ -1355,18 +1355,20 @@ export class Screen {
     let scroll = null;
 
     if (this.picker) {
-      const { items, armed } = this.picker;
+      const { armed } = this.picker;
       title = this.picker.title ?? null;
       index = this.picker.index;
       // Conversation titles come from what was said, so they are cleaned like the transcript.
-      items.forEach((item, i) => {
+      this.pickerView().forEach(({ item }, i) => {
         const body = typeof item === 'string' ? item : item.label;
         rows.push({ text: printable(body), chosen: i === index, warn: i === armed, item: i });
         if (typeof item !== 'string' && item.sub) rows.push({ text: printable(item.sub), sub: true, item: i });
       });
       hint = armed !== null && armed !== undefined
         ? 'press d again to delete this conversation · any other key keeps it'
-        : this.picker.hint;
+        : this.picker.searchable
+          ? `${this.picker.query ? `search: ${printable(this.picker.query)}` : 'type to search'} · ${this.picker.hint}`
+          : this.picker.hint;
     } else if (this.asking) {
       // Wrapped, never cut, and scrolled with pgup/pgdn when it is taller than
       // the room: what is being approved has to be readable in full. The
@@ -1444,10 +1446,13 @@ export class Screen {
    * cannot be given up permanently, because under alternate scroll the mouse
    * wheel arrives as arrow keys.
    */
-  pick(items, { title = null, active = 0, hint = 'enter to choose · esc to cancel', deletable = false } = {}) {
+  pick(items, { title = null, active = 0, hint = 'enter to choose · esc to cancel', deletable = false, searchable = false } = {}) {
     this.picker = {
       title,
       items,
+      // With searchable, typing narrows the list to rows that contain it.
+      searchable,
+      query: '',
       index: Math.min(Math.max(0, active), Math.max(0, items.length - 1)),
       hint,
       // With deletable, `d` twice on a row resolves { delete: index }. Twice,
@@ -1457,6 +1462,14 @@ export class Screen {
     };
     this.render();
     return new Promise((resolve) => { this.pickerResolve = resolve; });
+  }
+
+  /** The rows on show: all of them, or those matching what was typed. { item, i } with i the original index. */
+  pickerView() {
+    const { items, query } = this.picker;
+    const q = query.toLowerCase();
+    return items.map((item, i) => ({ item, i }))
+      .filter(({ item }) => !q || String(typeof item === 'string' ? item : item.label).toLowerCase().includes(q));
   }
 
   closePicker(value) {
@@ -1684,7 +1697,8 @@ export class Screen {
 
     // An open picker owns the keyboard until it closes.
     if (this.picker) {
-      const last = this.picker.items.length - 1;
+      const view = this.pickerView();
+      const last = view.length - 1;
       if (this.picker.deletable && (key === 'd' || key === 'D' || key === `${ESC}[3~`)) {
         if (this.picker.armed === this.picker.index) { this.closePicker({ delete: this.picker.index }); return; }
         this.picker.armed = this.picker.index;
@@ -1693,9 +1707,16 @@ export class Screen {
       }
       this.picker.armed = null;   // any other key takes the delete back
       if (key === `${ESC}[A`) { this.picker.index = Math.max(0, this.picker.index - 1); this.render(); return; }
-      if (key === `${ESC}[B`) { this.picker.index = Math.min(last, this.picker.index + 1); this.render(); return; }
-      if (key === '\r' || key === '\n') { this.closePicker(this.picker.index); return; }
+      if (key === `${ESC}[B`) { this.picker.index = Math.max(0, Math.min(last, this.picker.index + 1)); this.render(); return; }
+      if (key === '\r' || key === '\n') { if (view[this.picker.index]) this.closePicker(view[this.picker.index].i); return; }
       if (key === ESC || key === '\x03') { this.closePicker(null); return; }
+      if (this.picker.searchable) {
+        if (key === '\x7f' || key === '\b') this.picker.query = this.picker.query.slice(0, -1);
+        else if (/^[\x20-\x7e]+$/.test(key)) this.picker.query += key;
+        else return;
+        this.picker.index = 0;
+        this.render();
+      }
       return;
     }
 
