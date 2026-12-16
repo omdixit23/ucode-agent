@@ -88,7 +88,7 @@ export function withoutKeys(env) {
 }
 
 /** Not chat models: they cannot run ucode at all. */
-const NOT_CHAT = /embed|rerank|guard|reward|safety|moderation|whisper|tts|transcribe|dall-e|image|audio|realtime|clip|parse|retriever|search-preview|ocr/i;
+const NOT_CHAT = /embed|rerank|guard|reward|safety|moderation|whisper|tts|transcribe|dall-e|image|audio|realtime|clip|parse|retriever|search-preview|ocr|pii|detector|translate|calibration|decider/i;
 
 /**
  * Turn a provider's model list into the picker's rows: only models that can
@@ -130,10 +130,15 @@ export async function fetchModels(p, key, timeout = 20_000) {
     if (!models.length) return { error: `${p.name} listed no models ucode can use.`, soft: true };
     // Some lists are public, so they say nothing about the key: ask once with it.
     if (p.verify && key) {
-      const check = p.verify === 'chat'
-        ? await fetch(`${p.base}/chat/completions`, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ model: models[0].id, messages: [{ role: 'user', content: 'hi' }], max_tokens: 1 }), signal: AbortSignal.timeout(timeout) })
-        : await fetch(`${p.base}${p.verify}`, { headers, signal: AbortSignal.timeout(timeout) });
-      if (check.status === 401 || check.status === 403) return refused;
+      // Some listed models are not chat models and answer 404 whatever the key: try a few.
+      const tries = p.verify === 'chat' ? models.slice(0, 6) : [null];
+      for (const m of tries) {
+        const check = m
+          ? await fetch(`${p.base}/chat/completions`, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ model: m.id, messages: [{ role: 'user', content: 'hi' }], max_tokens: 1 }), signal: AbortSignal.timeout(timeout) })
+          : await fetch(`${p.base}${p.verify}`, { headers, signal: AbortSignal.timeout(timeout) });
+        if (check.status === 401 || check.status === 403) return refused;
+        if (check.status !== 404) break;
+      }
     }
     return { models };
   } catch {

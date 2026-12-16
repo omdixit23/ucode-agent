@@ -533,7 +533,7 @@ corner:
          add a dark mode toggle that remembers the choice
 
 
-                                             made and tested by om dixit · v1.74.0
+                                             made and tested by om dixit · v1.74.1
 ```
 
 A light crosses the wordmark once as it opens, and the three lines under the box
