@@ -2307,7 +2307,10 @@ ${a.prompt}` : '';
     const server = serversReadySince(since).at(-1);
     if (!server || (this.opened ??= new Set()).has(server.url)) return;
     this.opened.add(server.url);
-    if (this.openInBrowser(server.url)) this.ui.note(`Opened ${server.url} in your browser`);
+    // The checks above run after the model's closing words, so without a last
+    // line of its own a finished build reads as one that stopped half way.
+    const opened = this.openInBrowser(server.url) ? `opened ${server.url} in your browser` : `running at ${server.url}`;
+    this.ui.note(`Done in ${formatDuration(Date.now() - since)} — ${opened}`);
     this.starHint();
   }
 
@@ -3539,7 +3542,9 @@ ${agent.prompt}` : '') },
       // not start is a reason to carry on without the look — but a check that
       // stops running and never mentions it is worse than one that was never
       // written, because everything downstream still believes it ran.
-      this.ui.note(`could not open the app to check it: ${String(err?.failed ?? err?.message ?? err).split('\n')[0]}`);
+      this.ui.note(err?.kind === 'no_browser'
+        ? 'Built, but not checked in a browser: ucode needs Chrome, Edge or Brave for that'
+        : `could not open the app to check it: ${String(err?.failed ?? err?.message ?? err).split('\n')[0]}`);
       return null;
     }
   }

@@ -65,16 +65,13 @@ async function checkVercel() {
 
 async function checkBrowser() {
   try {
-    const { chromium } = await import('playwright-core');
-    for (const channel of ['msedge', 'chrome']) {
-      try {
-        const b = await chromium.launch({ channel, headless: true, timeout: 8000 });
-        await b.close();
-        return { ok: true, name: 'Browser', detail: `${channel === 'msedge' ? 'Edge' : 'Chrome'} — look_at_app can see your apps` };
-      } catch { /* try the next one */ }
-    }
-  } catch { /* playwright-core missing */ }
-  return { ok: false, name: 'Browser', detail: 'no Edge or Chrome found', fix: 'Install Google Chrome or Microsoft Edge' };
+    const { launchBrowser } = await import('../tools/browser.js');
+    const { browser, name } = await launchBrowser({ timeout: 8000 });
+    await browser.close();
+    return { ok: true, name: 'Browser', detail: `${name} — ucode can open and check your apps` };
+  } catch {
+    return { ok: false, name: 'Browser', detail: 'no Edge, Chrome or Brave found', fix: 'Install Google Chrome, Microsoft Edge or Brave' };
+  }
 }
 
 async function checkVersion() {

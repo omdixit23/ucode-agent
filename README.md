@@ -245,7 +245,7 @@ instead of running twice, and anything run in that folder waits for it too.
 
 **It opens what it built and uses it.** Every app build ends with a look — not
 when the model remembers to ask for one, but as part of the same pass that
-type-checks. It opens the app in a real browser (the Edge or Chrome already on
+type-checks. It opens the app in a real browser (the Edge, Chrome or Brave already on
 your machine, so there is nothing extra to download) at 375px and 1440px, and
 serves the folder itself when there is no dev server to point at, which is how
 a three-file app gets checked at all.
@@ -533,7 +533,7 @@ corner:
          add a dark mode toggle that remembers the choice
 
 
-                                             made and tested by om dixit · v1.74.1
+                                             made and tested by om dixit · v1.74.2
 ```
 
 A light crosses the wordmark once as it opens, and the three lines under the box

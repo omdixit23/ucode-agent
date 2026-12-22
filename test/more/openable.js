@@ -68,10 +68,8 @@ export default async function ({ test, section, ok, eq }) {
   });
 
   await test('opened from disk, a todo app built on the blocks adds a task', async () => {
-    let chromium;
-    try { ({ chromium } = await import('playwright-core')); } catch { return; }
-    const browser = await chromium.launch({ channel: 'msedge', headless: true })
-      .catch(() => chromium.launch({ channel: 'chrome', headless: true })).catch(() => null);
+    const { launchBrowser } = await import('../../src/tools/browser.js');
+    const { browser } = await launchBrowser().catch(() => ({}));
     if (!browser) return; // no browser on this machine: the parse checks above still ran
     try {
       const dir = await app({

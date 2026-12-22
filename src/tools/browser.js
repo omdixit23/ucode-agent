@@ -9,7 +9,7 @@
  * controls with no name. It saves a screenshot of each, and has the AI review
  * them as a designer would, so there is something concrete to fix.
  *
- * It drives the browser already on the machine (Edge or Chrome) through
+ * It drives the browser already on the machine (Edge, Chrome or Brave) through
  * playwright-core, so there is no separate 150 MB browser download.
  */
 
@@ -29,17 +29,44 @@ const MAX_SHOT_HEIGHT = 3000;
 
 let browserPromise = null;
 
+/** Where Brave installs itself. Playwright finds Edge and Chrome by name, but not Brave. */
+function bravePaths() {
+  if (process.platform === 'darwin') return ['/Applications/Brave Browser.app/Contents/MacOS/Brave Browser'];
+  if (process.platform !== 'win32') return ['/usr/bin/brave-browser', '/usr/bin/brave', '/opt/brave.com/brave/brave', '/snap/bin/brave'];
+  return [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.LOCALAPPDATA]
+    .filter(Boolean)
+    .map((dir) => path.join(dir, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'));
+}
+
 /**
- * One browser for the whole session, started on first use. The installed
- * Edge or Chrome is tried first; Playwright's own Chromium only if it happens
- * to be installed.
+ * Start whichever browser this machine has: Edge, Chrome, Brave, then
+ * Playwright's own Chromium. Returns { browser, name }; throws when none starts.
  */
+export async function launchBrowser(options = {}) {
+  const { chromium } = await import('playwright-core');
+  const choices = [
+    { name: 'Edge', channel: 'msedge' },
+    { name: 'Chrome', channel: 'chrome' },
+    ...bravePaths().filter((p) => fsSync.existsSync(p)).map((executablePath) => ({ name: 'Brave', executablePath })),
+    { name: 'Chromium' },
+  ];
+  const tried = [];
+  for (const { name, ...where } of choices) {
+    try {
+      return { name, browser: await chromium.launch({ ...options, ...where, headless: true }) };
+    } catch (err) {
+      tried.push(`${name}: ${String(err.message).split('\n')[0]}`);
+    }
+  }
+  throw new Error(tried.join('; '));
+}
+
+/** One browser for the whole session, started on first use. */
 async function browser() {
   if (browserPromise) return browserPromise;
   browserPromise = (async () => {
-    let chromium;
     try {
-      ({ chromium } = await import('playwright-core'));
+      await import('playwright-core');
     } catch (err) {
       throw new ToolFailure({
         kind: 'no_playwright',
@@ -48,20 +75,16 @@ async function browser() {
         fix: 'Reinstall ucode (npm install -g @omdixit23/ucode). Carry on without looking at the app, and say so.',
       });
     }
-    const tried = [];
-    for (const channel of ['msedge', 'chrome', undefined]) {
-      try {
-        return await chromium.launch({ channel, headless: true });
-      } catch (err) {
-        tried.push(`${channel ?? 'bundled chromium'}: ${String(err.message).split('\n')[0]}`);
-      }
+    try {
+      return (await launchBrowser()).browser;
+    } catch (err) {
+      throw new ToolFailure({
+        kind: 'no_browser',
+        attempted: 'starting a browser',
+        failed: `No browser could be started. Tried ${err.message}.`,
+        fix: 'Install Google Chrome, Microsoft Edge or Brave. Carry on without looking at the app, and say so.',
+      });
     }
-    throw new ToolFailure({
-      kind: 'no_browser',
-      attempted: 'starting a browser',
-      failed: `No browser could be started. Tried ${tried.join('; ')}.`,
-      fix: 'Install Google Chrome or Microsoft Edge. Carry on without looking at the app, and say so.',
-    });
   })();
   browserPromise.catch(() => { browserPromise = null; });
   return browserPromise;
