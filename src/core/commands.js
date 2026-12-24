@@ -13,6 +13,7 @@
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { projectAllowed } from './settings.js';
 
 export const USER_COMMANDS = path.join(os.homedir(), '.ucode', 'commands');
 export const projectCommands = (cwd) => path.join(cwd, '.ucode', 'commands');
@@ -31,9 +32,9 @@ async function readDir(dir) {
   return found;
 }
 
-/** Every command, by name without the slash. */
+/** Every command, by name without the slash. A project's own wait for the one trust question. */
 export async function loadCommands(cwd, { userDir = USER_COMMANDS } = {}) {
-  const [mine, project] = await Promise.all([readDir(userDir), readDir(projectCommands(cwd))]);
+  const [mine, project] = await Promise.all([readDir(userDir), projectAllowed(cwd, 'commands') ? readDir(projectCommands(cwd)) : new Map()]);
   return new Map([...mine, ...project]);
 }
 

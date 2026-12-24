@@ -15,12 +15,24 @@
  * now, on every turn, wherever the page came from.
  */
 
-import { promises as fs } from 'node:fs';
+import { existsSync, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { writeTracked } from '../tools/shared.js';
 
 /** Relative href/src only — absolute paths, URLs, data: and anchors are left alone. */
 const ASSET_REF = /\b(href|src)=("|')(?!https?:|\/\/|\/|data:|#|mailto:|tel:)([^"']+)\2/g;
+
+/**
+ * Is this link broken as written, and right without the folder prefix?
+ * A page in static/ that links to static/x.css where static/static/x.css
+ * exists, a link a template engine fills in, or one whose target is not on
+ * disk either way, was not the prefix's doing and is left alone.
+ */
+export function wrongPrefix(page, value, prefix) {
+  if (!value.startsWith(prefix) || /\{\{|\{%|<%|<\?/.test(value)) return false;
+  const target = (v) => path.resolve(path.dirname(page), v.split(/[?#]/)[0]);
+  return !existsSync(target(value)) && existsSync(target(value.slice(prefix.length)));
+}
 
 /**
  * Strip a page's own folder from its relative links.
@@ -49,6 +61,7 @@ export async function unprefixOwnFolder(root, files) {
     let hits = 0;
     const next = text.replace(ASSET_REF, (all, attr, quote, value) => {
       if (!value.startsWith(prefix)) return all;
+      if (!wrongPrefix(abs, value, prefix)) return all;
       hits++;
       return `${attr}=${quote}${value.slice(prefix.length)}${quote}`;
     });

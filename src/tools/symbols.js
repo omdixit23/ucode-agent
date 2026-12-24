@@ -24,27 +24,109 @@ import path from 'node:path';
 import { resolveIn, guard, result, walk } from './shared.js';
 
 /** Files worth reading for declarations. */
-const SOURCE = /\.(?:[cm]?[jt]sx?|py)$/i;
+const SOURCE = /\.(?:[cm]?[jt]sx?|vue|svelte|py|go|rs|java|kt|kts|cs|rb|php|swift|c|h|cc|cpp|cxx|hpp|hh)$/i;
 
 /** How much of a file to read; a declaration past this is a generated file's. */
 const MAX_BYTES = 400_000;
 
-const PATTERNS = [
+// Each rule: kind, a line pattern, which group is the name, and optionally
+// `member` (only as a direct member of a class) or `top` (only at column 0).
+// A rule whose kind is 'function' becomes a 'method' when it sits directly in
+// a class — that is how Python, Ruby, PHP, Kotlin, Swift and Rust share one.
+const JS = [
   // export function foo(...) / export default function foo(...)
   { kind: 'function', re: /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)/ },
   // class Foo / export class Foo
-  { kind: 'class', re: /^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)/ },
+  { kind: 'class', re: /^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)/, scope: true },
   // const foo = (...) => / const foo = async (...) => / const foo = function
   { kind: 'function', re: /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*(?::[^=]+)?=>/ },
   { kind: 'function', re: /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?function/ },
   // type Foo = / interface Foo / enum Foo
-  { kind: 'type', re: /^\s*(?:export\s+)?type\s+([A-Za-z_$][\w$]*)\s*[<=]/ },
-  { kind: 'type', re: /^\s*(?:export\s+)?interface\s+([A-Za-z_$][\w$]*)/ },
-  { kind: 'type', re: /^\s*(?:export\s+)?(?:const\s+)?enum\s+([A-Za-z_$][\w$]*)/ },
-  // Python
-  { kind: 'function', re: /^\s*(?:async\s+)?def\s+([A-Za-z_][\w]*)/ },
-  { kind: 'class', re: /^\s*class\s+([A-Za-z_][\w]*)/ },
+  { kind: 'type', re: /^\s*(?:export\s+)?(?:declare\s+)?type\s+([A-Za-z_$][\w$]*)\s*[<=]/ },
+  { kind: 'type', re: /^\s*(?:export\s+)?(?:declare\s+)?interface\s+([A-Za-z_$][\w$]*)/ },
+  { kind: 'type', re: /^\s*(?:export\s+)?(?:declare\s+)?(?:const\s+)?enum\s+([A-Za-z_$][\w$]*)/ },
+  // Inside a class: save(user) {  /  static async load() {  /  handle = () => {
+  { kind: 'method', member: true, re: /^\s+(?:(?:public|private|protected|static|async|override|abstract|declare)\s+)*\*?\s*(#?[A-Za-z_$][\w$]*)\s*(?:<[^>(]*>)?\s*\(([^)]*)\)\s*(?::\s*[^{;=]+?)?\s*\{\s*$/,
+    skip: (m) => /^(?:if|for|while|switch|catch|function|return|else|do|try|with|constructor)$/.test(m[1]) || /=>|function/.test(m[2]) },
+  { kind: 'method', member: true, re: /^\s+(?:(?:public|private|protected|static|readonly|override|declare)\s+)*(#?[A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*(?::[^=]+)?=>/ },
 ];
+
+const PY = [
+  { kind: 'function', re: /^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)/, member: 'either' },
+  { kind: 'class', re: /^\s*class\s+([A-Za-z_]\w*)/, scope: true },
+];
+
+const GO = [
+  { kind: 'method', re: /^func\s+\(\s*(?:\w+\s+)?\*?([\w.]+)(?:\[[^\]]*\])?\s*\)\s*(\w+)\s*[(\[]/, name: 2, ownerGroup: 1 },
+  { kind: 'function', re: /^func\s+(\w+)\s*[(\[]/ },
+  { kind: 'type', re: /^type\s+(\w+)(?:\[[^\]]*\])?\s+(?:struct|interface|func|map|chan|\*|\[|\w)/ },
+];
+
+const RUST = [
+  { kind: 'function', re: /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:(?:const|async|unsafe|default)\s+|extern\s+"[^"]*"\s+)*fn\s+(\w+)/, member: 'either' },
+  { kind: 'type', re: /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:struct|enum|trait|union|type)\s+(\w+)/, scope: true },
+  { kind: 'scope', re: /^\s*(?:unsafe\s+)?impl\b(?:<[^>]*>)?\s+(?:[\w:<>,\s&']+?\s+for\s+)?([\w:]+)/, scope: true },
+];
+
+const MOD = '(?:public|private|protected|internal|static|final|abstract|sealed|partial|open|override|virtual|async|sealed|readonly|unsafe|new|extern|synchronized|native|default|strictfp|non-sealed)';
+const NOT_A_METHOD = /^(?:if|for|foreach|while|switch|catch|using|lock|return|new|throw|else|do|try|when|fixed|synchronized|case)$/;
+const NOT_A_TYPE = /^(?:return|new|throw|else|case|yield|await|assert|goto|using|var|in|is|as|not)$/;
+
+const JAVA = [
+  { kind: 'class', re: new RegExp(`^\\s*(?:${MOD}\\s+)*(?:class|record)\\s+(\\w+)`), scope: true },
+  { kind: 'type', re: new RegExp(`^\\s*(?:${MOD}\\s+)*(?:@?interface|enum)\\s+(\\w+)`), scope: true },
+  { kind: 'method', member: true, re: new RegExp(`^\\s+(?:${MOD}\\s+)*(?:<[^>]+>\\s+)?([\\w<>\\[\\],.?]+(?:\\s+[\\w<>\\[\\],.?]+)*)\\s+(\\w+)\\s*\\([^;{=]*\\)\\s*(?:throws\\s+[\\w., ]+)?\\s*\\{?\\s*$`),
+    name: 2, skip: (m) => NOT_A_METHOD.test(m[2]) || NOT_A_TYPE.test(m[1].split(/\s+/)[0]) },
+];
+
+const CSHARP = [
+  { kind: 'class', re: new RegExp(`^\\s*(?:${MOD}\\s+)*(?:class|record(?:\\s+class)?|struct|record\\s+struct)\\s+(\\w+)`), scope: true },
+  { kind: 'type', re: new RegExp(`^\\s*(?:${MOD}\\s+)*(?:interface|enum)\\s+(\\w+)`), scope: true },
+  { kind: 'method', member: true, re: new RegExp(`^\\s+(?:${MOD}\\s+)+(?:[\\w<>\\[\\],.?]+\\s+)+(\\w+)\\s*(?:<[^>]+>)?\\s*\\(`), skip: (m, line) => NOT_A_METHOD.test(m[1]) || /;\s*$/.test(line) && !/\)\s*;\s*$/.test(line) },
+];
+
+const KOTLIN = [
+  { kind: 'class', re: /^\s*(?:(?:public|private|protected|internal|open|abstract|sealed|data|inner|inline|value|annotation|fun)\s+)*(?:class|object)\s+(\w+)/, scope: true },
+  { kind: 'type', re: /^\s*(?:(?:public|private|protected|internal|sealed|fun)\s+)*(?:interface|enum\s+class|typealias)\s+(\w+)/, scope: true },
+  { kind: 'function', re: /^\s*(?:(?:public|private|protected|internal|open|override|abstract|inline|suspend|operator|infix|tailrec|external)\s+)*fun\s+(?:<[^>]+>\s+)?(?:[\w.<>?]+\.)?(\w+)\s*\(/, member: 'either' },
+];
+
+const SWIFT = [
+  { kind: 'class', re: /^\s*(?:(?:public|private|fileprivate|internal|open|final|@\w+(?:\([^)]*\))?)\s+)*(?:class|struct|actor)\s+(\w+)/, scope: true },
+  { kind: 'type', re: /^\s*(?:(?:public|private|fileprivate|internal|open|indirect|@\w+(?:\([^)]*\))?)\s+)*(?:enum|protocol|extension|typealias)\s+(\w+)/, scope: true },
+  { kind: 'function', re: /^\s*(?:(?:public|private|fileprivate|internal|open|final|static|class|override|mutating|nonmutating|@\w+(?:\([^)]*\))?)\s+)*func\s+(\w+)/, member: 'either' },
+];
+
+const RUBY = [
+  { kind: 'class', re: /^\s*class\s+([A-Z]\w*(?:::\w+)*)/, scope: true },
+  { kind: 'type', re: /^\s*module\s+([A-Z]\w*(?:::\w+)*)/, scope: true },
+  { kind: 'function', re: /^\s*def\s+(?:self\.)?(\w+[?!=]?)/, member: 'either' },
+];
+
+const PHP = [
+  { kind: 'class', re: /^\s*(?:(?:abstract|final|readonly)\s+)*class\s+(\w+)/, scope: true },
+  { kind: 'type', re: /^\s*(?:interface|trait|enum)\s+(\w+)/, scope: true },
+  { kind: 'function', re: /^\s*(?:(?:public|private|protected|static|final|abstract)\s+)*function\s+&?(\w+)\s*\(/, member: 'either' },
+];
+
+const KEYWORD_CALL = /^(?:if|for|while|switch|return|sizeof|catch|else|do|case|defined|typeof|alignof|static_assert|__attribute__)$/;
+const CPP = [
+  { kind: 'class', re: /^\s*(?:template\s*<[^>]*>\s*)?(?:typedef\s+)?(?:class|struct)\s+(?:\w+\s+)?(\w+)\s*(?:final\s*)?(?::[^;{]*)?\{?\s*$/, scope: true },
+  { kind: 'type', re: /^\s*(?:typedef\s+)?(?:enum(?:\s+class|\s+struct)?|union|namespace)\s+(\w+)\s*(?::[^;{]*)?\{?\s*$/, scope: true },
+  // A definition at column 0: a return type, a name, parameters, and no ';'
+  { kind: 'function', top: true, re: /^(?:(?:static|inline|extern|virtual|constexpr|const|unsigned|signed|struct|friend|explicit|template\s*<[^>]*>)\s+)*[A-Za-z_][\w:<>,]*(?:\s*[*&]+\s*|\s+)(~?[A-Za-z_][\w:]*)\s*\([^;]*$/,
+    skip: (m, line) => KEYWORD_CALL.test(m[1]) || /;\s*$/.test(line) || /^\s*(?:return|else|goto|typedef)\b/.test(line) },
+  // Directly inside a class or struct: save(int x); / int load() const { / Foo() = default; (declarations count)
+  { kind: 'method', member: true, re: /^\s+(?:(?:static|inline|virtual|constexpr|explicit|friend|override|final|unsigned|signed|template\s*<[^>]*>)\s+)*(?:[A-Za-z_][\w:<>,]*(?:\s*[*&]+\s*|\s+)(?:const\s+)?)?(~?[A-Za-z_]\w*)\s*\(/,
+    skip: (m, line) => KEYWORD_CALL.test(m[1]) || /^\s*(?:return|else|goto|typedef|using|delete|throw)\b/.test(line) || (/=/.test(line.split('(')[0]) && !/operator/.test(line)) },   // 'int n = compute(3);' is a field
+];
+
+const BY_EXT = {
+  js: JS, jsx: JS, mjs: JS, cjs: JS, ts: JS, tsx: JS, mts: JS, cts: JS, vue: JS, svelte: JS,
+  py: PY, go: GO, rs: RUST, java: JAVA, cs: CSHARP, kt: KOTLIN, kts: KOTLIN, swift: SWIFT,
+  rb: RUBY, php: PHP, c: CPP, h: CPP, cc: CPP, cpp: CPP, cxx: CPP, hpp: CPP, hh: CPP,
+};
+const COMMENT_LINE = /^\s*(?:\/\/|\*(?=\s|\/|$)|\/\*|#)/;
 
 /** A capitalised function in a .tsx file is a component, and worth saying so. */
 const isComponent = (name, rel) => /^[A-Z]/.test(name) && /\.[jt]sx$/i.test(rel);
@@ -63,20 +145,45 @@ export function routeFor(rel) {
   return `/${url}`;
 }
 
-/** Every declaration in one file's text, with the line it sits on. */
+/**
+ * Every declaration in one file's text, with the line it sits on.
+ *
+ * Classes (and Rust impl blocks) are tracked by indentation, so a method
+ * knows which class holds it and only a direct member counts as a method.
+ */
 export function declarationsIn(rel, text) {
+  const rules = BY_EXT[/\.([A-Za-z0-9]+)$/.exec(rel)?.[1]?.toLowerCase()] ?? JS;
   const found = [];
   const lines = text.split('\n');
+  const scopes = [];          // { indent, name, member } for the classes around this line
+  let inBlock = false;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (line.length > 400) continue;
-    for (const { kind, re } of PATTERNS) {
-      const m = line.match(re);
-      if (!m) continue;
-      const name = m[1];
+    if (line.length > 400 || !line.trim()) continue;
+    if (inBlock) { if (line.includes('*/')) inBlock = false; continue; }
+    if (/^\s*\/\*/.test(line) && !line.includes('*/')) { inBlock = true; continue; }
+    if (COMMENT_LINE.test(line)) continue;
+    if (rules === CPP && /^\s*(?:public|private|protected|signals|slots)\s*:\s*$/.test(line)) continue;   // a label is not a member
+    const indent = line.length - line.trimStart().length;
+    while (scopes.length && indent <= scopes.at(-1).indent) scopes.pop();
+    const holder = scopes.at(-1);
+    if (holder && holder.member === null) holder.member = indent;
+    const direct = holder && indent === holder.member ? holder.name : null;
+
+    for (const rule of rules) {
+      if (rule.top && indent !== 0) continue;
+      if (rule.member === true && !direct) continue;
+      const m = line.match(rule.re);
+      if (!m || rule.skip?.(m, line)) continue;
+      const name = m[rule.name ?? 1];
+      if (rule.scope) scopes.push({ indent, name, member: null });
+      if (rule.kind === 'scope') break;     // an impl block: a place for methods, not a name
+      let kind = rule.kind;
+      if (kind === 'function' && rule.member === 'either' && direct) kind = 'method';
       found.push({
         name,
         kind: isComponent(name, rel) && kind === 'function' ? 'component' : kind,
+        ...(rule.ownerGroup ? { owner: m[rule.ownerGroup] } : kind === 'method' && direct ? { owner: direct } : {}),
         file: rel,
         line: i + 1,
         text: line.trim().slice(0, 160),
@@ -123,7 +230,7 @@ export async function buildIndex(root) {
 /** Forget what was read, so the next lookup starts clean. */
 export function clearIndex() { indexes.clear(); }
 
-const KINDS = new Set(['function', 'class', 'type', 'component']);
+const KINDS = new Set(['function', 'class', 'type', 'component', 'method']);
 
 /**
  * Where a name is declared. An exact match wins; failing that, anything
@@ -165,7 +272,7 @@ export async function findSymbol({ name, kind, path: p = '.' }) {
   const shown = hits.slice(0, 25);
   const lines = shown.map((s) => {
     const route = routeFor(s.file);
-    return `${s.file}:${s.line}  ${s.kind}  ${s.name}${route ? `  [route ${route}]` : ''}\n    ${s.text}`;
+    return `${s.file}:${s.line}  ${s.kind}  ${s.owner ? `${s.owner}.` : ''}${s.name}${route ? `  [route ${route}]` : ''}\n    ${s.text}`;
   });
 
   const more = hits.length > shown.length ? `\n[${hits.length - shown.length} more]` : '';
@@ -189,7 +296,7 @@ export async function outline({ path: p = '.' }) {
     const found = declarationsIn(target.show, text);
     if (!found.length) return result(`${target.show} declares nothing this can see.`, 'nothing declared');
     return result(
-      `${target.show}\n` + found.map((s) => `  ${s.line}: ${s.kind} ${s.name}`).join('\n'),
+      `${target.show}\n` + found.map((s) => `  ${s.line}: ${s.kind} ${s.owner ? `${s.owner}.` : ''}${s.name}`).join('\n'),
       `${found.length} declaration${found.length === 1 ? '' : 's'}`
     );
   }

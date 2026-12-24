@@ -74,7 +74,7 @@ export async function hygieneSuite({ test, section, ok }) {
   });
 
   await test('build detection actually matches a build command', async () => {
-    const src = await fsp.readFile('src/core/loop.js', 'utf8');
+    const src = (await import('../env.js')).agentSource();
     const m = src.match(/\/(\(\?:next build[^/]*)\//);
     ok(m, 'the build-detection regex is still there');
     const re = new RegExp(m[1]);

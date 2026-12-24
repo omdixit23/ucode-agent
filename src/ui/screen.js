@@ -35,14 +35,16 @@
 import { appendFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import chalk from 'chalk';
 import {
   theme, blue, sky, deep, dim, edge, ADDED, REMOVED, BANNER, BANNER_WIDTH, SPINNER, SELECTED, BOX, CREDIT,
-  boxTop, boxBottom, boxRow, visLen, padVis, clip, wrapAnsi,
+  boxTop, boxBottom, boxRow, visLen, padVis, clip, wrapAnsi, graphemes, clusterWidth, bright,
   shortenPath, asLabel, ensureColour, planLine, bare, narration, narrationMark, groupKind, groupLabel, groupTarget, runLine, planRows, tidyReply, trimAnswer,
-  bannerPaint, RAIL, modeChip, ADD_CHIP, asNarrationLine } from './theme.js';
+  bannerPaint, RAIL, modeChip, ADD_CHIP, asNarrationLine, setLightMode } from './theme.js';
 import { FRAME_MS, spinnerGlyph, formatDuration, doneLine, workingLine, bannerSweep, SWEEP_MS } from './activity.js';
 import { gitBranch } from '../core/git.js';
+import { projectFiles } from '../core/attach.js';
 import { renderer, render } from './markdown.js';
 import { badge } from './plain.js';
 import { VERSION } from '../core/version.js';
@@ -107,6 +109,28 @@ const UNTRACK = process.platform === 'win32'
 
 const PASTE_ON = `${ESC}[?2004h`;
 const PASTE_OFF = `${ESC}[?2004l`;
+const PASTE_START = `${ESC}[200~`;
+const PASTE_END = `${ESC}[201~`;
+/** More than this many lines or characters pasted at once is shown as "[pasted N lines]". */
+const PASTE_LINES = 6;
+const PASTE_CHARS = 800;
+
+/**
+ * Keyboard protocols that let Shift+Enter be told from Enter. Asked for only
+ * where the terminal is known to speak them: anywhere else the request could
+ * print as junk. Every other terminal still has Alt+Enter, Ctrl+J and a
+ * trailing backslash. Taken back on the way out (stop()).
+ */
+export function keyProtocols(env = process.env) {
+  const program = env.TERM_PROGRAM ?? '';
+  const term = env.TERM ?? '';
+  if (env.UCODE_KEYS === '0' || term === 'dumb') return { on: '', off: '' };
+  if (env.KITTY_WINDOW_ID || term === 'xterm-kitty' || term === 'xterm-ghostty' || program === 'WezTerm' || program === 'ghostty') {
+    return { on: `${ESC}[>1u`, off: `${ESC}[<1u` };       // kitty: disambiguate escape codes
+  }
+  if (program === 'iTerm.app') return { on: `${ESC}[>4;1m`, off: `${ESC}[>4;0m` };   // modifyOtherKeys, level 1
+  return { on: '', off: '' };
+}
 const MOUSE_ON = `${ESC}[?1007h${TRACK}`;
 const MOUSE_OFF = `${UNTRACK}${ESC}[?1007l`;
 const HIDE = `${ESC}[?25l`;
@@ -218,11 +242,16 @@ export class Screen {
     this.output = output;
 
     this.lines = [];        // the rendered transcript
+    this.sources = new Map(); // what wrapped rows were made from, by the row they start at (see reflow)
     this.scroll = 0;        // rows scrolled up from the bottom
     this.buffer = '';       // what is being typed
     this.cursor = 0;
     this.history = [];
     this.historyIndex = -1;
+    this.draft = '';        // what was being typed when history recall began
+    this.pastes = new Map(); // "[pasted 800 lines]" -> the whole text, until it is sent
+    this.held = '';         // the start of an escape sequence waiting for its end
+    this.pasting = null;
 
     this.status = { busy: false, text: '', frame: 0, since: 0 };
     this.facts = {};
@@ -263,17 +292,21 @@ export class Screen {
 
   async start() {
     ensureColour(this.output);
-    this.output.write(ALT_ON + MOUSE_ON + PASTE_ON + HIDE + title(`ucode — ${path.basename(this.cwd)}`));
+    this.protocols = keyProtocols();
+    this.output.write(ALT_ON + MOUSE_ON + PASTE_ON + this.protocols.on + HIDE + title(`ucode — ${path.basename(this.cwd)}`));
     this.input.setRawMode?.(true);
     this.input.resume();
     this.input.setEncoding('utf8');
-    this.input.on('data', (chunk) => this.onData(chunk));
+    this.dataListener = (chunk) => this.onData(chunk);
+    this.input.on('data', this.dataListener);
 
     this.onResize = () => {
       this.cols = this.output.columns || 80;
       this.rows = this.output.rows || 24;
-      this.md = renderer(this.width() - 2);
+      this.reflow();
       this.shown = null;
+      // Cleared first: rows a smaller or larger window left behind must not show through.
+      this.output.write(`${ESC}[2J`);
       this.render();
     };
     this.output.on('resize', this.onResize);
@@ -286,6 +319,10 @@ export class Screen {
       this.grownFrom = [this.rows, this.cols];
       this.output.write(`${ESC}[8;${Math.max(this.rows, MAC_ROWS)};${Math.max(this.cols, MAC_COLS)}t`);
     }
+
+    // Ask the terminal what colour its background is, so a light one gets
+    // readable text. Terminals that do not know the question stay silent.
+    if (this.output.isTTY && !process.env.UCODE_LIGHT && process.env.TERM !== 'dumb') this.output.write(`${ESC}]11;?\x07`);
 
     this.render();
     this.startIntro();
@@ -324,9 +361,15 @@ export class Screen {
     this.stopSpinner();
     this.stopTimer();
     this.output.off?.('resize', this.onResize);
+    // Taken off stdin: a Screen that was started and closed left its reader
+    // behind, and each one counted towards MaxListenersExceededWarning.
+    if (this.dataListener) this.input.off?.('data', this.dataListener);
+    this.dataListener = null;
+    clearTimeout(this.heldTimer);
+    this.held = '';
     this.input.setRawMode?.(false);
     this.input.pause();
-    this.output.write(PASTE_OFF + MOUSE_OFF + ALT_OFF + SHOW);
+    this.output.write((this.protocols?.off ?? '') + PASTE_OFF + MOUSE_OFF + ALT_OFF + SHOW);
     if (this.grownFrom) {
       this.output.write(`${ESC}[8;${this.grownFrom[0]};${this.grownFrom[1]}t`);
       this.grownFrom = null;
@@ -370,11 +413,49 @@ export class Screen {
    * reads as flicker.
    */
   add(text = '') {
-    const width = this.width();
     for (const raw of printable(text).split('\n')) {
-      if (visLen(raw) <= width) this.lines.push(raw);
-      else for (const wrapped of wrapAnsi(raw, width)) this.lines.push(wrapped);
+      const rows = this.wrapped(raw);
+      if (rows.length > 1) this.sources.set(this.lines.length, { rows, make: () => this.wrapped(raw) });
+      else this.sources.delete(this.lines.length);
+      this.lines.push(...rows);
     }
+  }
+
+  wrapped(raw) {
+    const width = this.width();
+    return visLen(raw) <= width ? [raw] : [...wrapAnsi(raw, width)];
+  }
+
+  /**
+   * The transcript again for the window as it is now. Rows are wrapped when
+   * they are added, so a window made narrower cut the end off every line of
+   * the answers already in it. What a set of rows was made from is in
+   * `sources`; a row with no source is wrapped as it stands.
+   */
+  reflow() {
+    this.md = renderer(this.width() - 2);
+    const old = this.lines;
+    const from = this.sources;
+    const moved = [];
+    this.lines = [];
+    this.sources = new Map();
+    for (let i = 0; i < old.length;) {
+      const at = this.lines.length;
+      const made = from.get(i);
+      const same = made && made.rows.every((r, n) => typeof old[i + n] === 'string' && stripVTControlCharacters(old[i + n]) === stripVTControlCharacters(r));
+      const rows = same ? made.make() : typeof old[i] === 'string' ? this.wrapped(old[i]) : [old[i]];
+      const raw = old[i];
+      if (same) this.sources.set(at, { rows, make: made.make });
+      else if (rows.length > 1) this.sources.set(at, { rows, make: () => this.wrapped(raw) });
+      const took = same ? made.rows.length : 1;
+      for (let n = 0; n < took; n++) moved[i + n] = at + Math.min(n, rows.length - 1);
+      this.lines.push(...rows);
+      i += took;
+    }
+    // Lines that are still counting up, and a reply still arriving, keep their place.
+    for (const run of new Set([this.run, ...(this.segment?.values() ?? [])])) if (run) run.at = moved[run.at] ?? run.at;
+    if (this.streamAt !== undefined) this.streamAt = moved[this.streamAt] ?? this.lines.length;
+    this.paintedLines = this.lines.length;
   }
 
   push(text = '') {
@@ -405,12 +486,14 @@ export class Screen {
   note(text) {
     // On the start screen a note would end it ("now using …" after /model):
     // it shows in the status row for a moment instead.
-    if (this.welcoming()) { this.flash(text); return; }
+    // One too long for that row is said in full instead.
+    if (this.welcoming() && visLen(text) < this.width() - 24) { this.flash(text); return; }
     this.push(dim(`  ${text}`));
   }
 
   clearScreen() {
     this.lines = [];
+    this.sources = new Map();
     this.scroll = 0;
     this.paintedLines = null;
     this.shown = null;
@@ -421,8 +504,8 @@ export class Screen {
    * The reply, at full strength, with room either side.
    *
    * `closing` says this is the last thing the turn will say. It is then also
-   * the last thing left on screen, and what the whole session reads like
-   * afterwards, so it is cut to eight lines — see trimAnswer.
+   * the last thing left on screen. Restated requests and stock lines go; every
+   * word of the rest stays — see trimAnswer.
    */
   assistant(text, { closing = false, replay = false, silent = false } = {}) {
     if (!text?.trim()) return;
@@ -441,9 +524,16 @@ export class Screen {
     // today?" it was a bullet on a greeting. The answer already wins the page
     // by being the only thing on it at full strength; it does not also need to
     // be labelled.
-    const lines = render(this.md, body).split('\n');
-    const first = lines.findIndex((l) => l.trim());
-    this.add(lines.map((l, i) => `${i === first ? blue('◆') : ' '} ${l}`).join('\n'));
+    const make = () => {
+      const lines = render(this.md, body).split('\n');
+      const first = lines.findIndex((l) => l.trim());
+      return printable(lines.map((l, i) => `${i === first ? blue('◆') : ' '} ${l}`).join('\n')).split('\n').flatMap((l) => this.wrapped(l));
+    };
+    const rows = make();
+    const at = this.lines.length;
+    this.lines.push(...rows);
+    for (let i = 0; i < rows.length; i++) this.sources.delete(at + i);
+    this.sources.set(at, { rows, make });
 
     this.add('');
     if (!silent) this.render();
@@ -474,7 +564,7 @@ export class Screen {
     // Room between what you asked for and what came back: without it the reply
     // starts against your own message and the two read as one block of text.
     if (this.lines.at(-1)?.trim()) this.add('');
-    rows.forEach((row, i) => this.add(`${i ? ' ' : blue.bold(PROMPT)} ${chalk.white.bold(row)}`));
+    rows.forEach((row, i) => this.add(`${i ? ' ' : blue.bold(PROMPT)} ${bright.bold(row)}`));
     this.add('');
     if (!silent) this.render();
   }
@@ -759,12 +849,12 @@ export class Screen {
     const known = err && typeof err === 'object' && err.attempted;
     this.push('');
     if (known) {
-      this.push(`${theme.error('✗')} ${chalk.white(`Failed while ${err.attempted}.`)}`);
+      this.push(`${theme.error('✗')} ${bright(`Failed while ${err.attempted}.`)}`);
       this.push(`  ${err.failed}`);
       if (err.fix) this.push(`  ${blue('→')} ${err.fix}`);
       if (err.kind) this.push(dim(`  (${err.kind})`));
     } else {
-      this.push(`${theme.error('✗')} ${chalk.white('Something broke inside ucode.')}`);
+      this.push(`${theme.error('✗')} ${bright('Something broke inside ucode.')}`);
       this.push(`  ${err?.message ?? String(err)}`);
       this.push(`  ${blue('→')} That is a bug in ucode rather than in your project. Re-run with --debug.`);
     }
@@ -842,13 +932,23 @@ export class Screen {
     const starts = [];
     let at = 0;
 
+    // Wrapped by columns, one character at a time as a person sees it: a
+    // Japanese or emoji line takes two cells a character, and a Hindi syllable
+    // with its vowel sign is one.
     for (const para of full.split(NEWLINE)) {
-      let i = 0;
-      do {
-        rows.push(para.slice(i, i + width));
-        starts.push(at + i);
-        i += width;
-      } while (i < para.length);
+      let row = '';
+      let used = 0;
+      let rowAt = at;
+      let pos = at;
+      for (const g of graphemes(para)) {
+        const w = clusterWidth(g);
+        if (row && used + w > width) { rows.push(row); starts.push(rowAt); row = ''; used = 0; rowAt = pos; }
+        row += g;
+        used += w;
+        pos += g.length;
+      }
+      rows.push(row);
+      starts.push(rowAt);
       at += para.length + 1; // the newline itself
     }
 
@@ -862,7 +962,7 @@ export class Screen {
     const index = prefix.length + this.cursor;
     let row = 0;
     while (row + 1 < starts.length && starts[row + 1] <= index) row++;
-    return { row, col: Math.min(index - starts[row], rows[row].length), rows };
+    return { row, col: visLen(rows[row].slice(0, index - starts[row])), rows };
   }
 
   viewportHeight() {
@@ -1069,7 +1169,8 @@ export class Screen {
     if (!this.shown || this.shown.length !== this.rows) this.shown = new Array(this.rows).fill(null);
     const out = [];
     for (let i = 0; i < this.rows; i++) {
-      const line = padVis(frame[i] ?? '', width);
+      // Never wider than the window itself: on a very narrow one the right edge is lost, not wrapped.
+      const line = padVis(frame[i] ?? '', Math.max(1, Math.min(width, this.cols)));
       if (this.shown[i] === line) continue;
       this.shown[i] = line;
       out.push(at(i + 1, 1) + CLEAR_LINE + line);
@@ -1265,7 +1366,7 @@ export class Screen {
     // show as something other than what runs. Stripped, all of it shows.
     const plainText = (s) => bare(printable(String(s ?? '')));
     this.push('');
-    this.push(`${chalk.inverse(theme.warn(badge(risk)))} ${chalk.white(plainText(action))}`);
+    this.push(`${chalk.inverse(theme.warn(badge(risk)))} ${bright(plainText(action))}`);
     this.scroll = 0;
     return new Promise((resolve) => {
       const options = [
@@ -1333,12 +1434,30 @@ export class Screen {
   paletteItems() {
     if (this.picker || this.asking || this.panelOpen || this.pendingPrompt) return [];
     const typed = this.buffer;
-    if (!typed.startsWith('/') || /\s/.test(typed)) return [];
+    if (!typed.startsWith('/') || /\s/.test(typed)) return this.fileItems();
     const q = typed.slice(1).toLowerCase();
     const all = this.listCommands?.() ?? COMMANDS.map((name) => ({ name, what: '' }));
     const first = all.filter((c) => c.name.slice(1).toLowerCase().startsWith(q));
     const then = all.filter((c) => !first.includes(c) && c.name.toLowerCase().includes(q));
     return [...first, ...then];
+  }
+
+  /** "@" and a few letters: the project's files that match, to complete with tab or enter. */
+  fileItems() {
+    const m = /(?:^|\s)@([^\s@]*)$/.exec(this.buffer.slice(0, this.cursor));
+    if (!m || this.dismissedAt === this.buffer) return [];
+    if (!this.fileList && !this.loadingFiles) {
+      this.loadingFiles = projectFiles(this.cwd, 800).then((list) => {
+        this.fileList = list.map((f) => f.split(path.sep).join('/'));
+        this.render();
+      }, () => { this.fileList = []; }).finally(() => { this.loadingFiles = null; });
+    }
+    const q = m[1].toLowerCase();
+    const from = this.cursor - m[1].length - 1;
+    const base = (f) => f.slice(f.lastIndexOf('/') + 1).toLowerCase();
+    const files = (this.fileList ?? []).filter((f) => f.toLowerCase().includes(q));
+    const ranked = [...files.filter((f) => base(f).startsWith(q)), ...files.filter((f) => !base(f).startsWith(q))];
+    return ranked.slice(0, 40).map((f) => ({ name: `@${f}`, what: '', from }));
   }
 
   /**
@@ -1376,7 +1495,7 @@ export class Screen {
       const a = this.asking;
       const pick = this.askedPick();
       const text = [
-        ...wrapAnsi(a.title, inner).map((t) => chalk.bold.white(t)),
+        ...wrapAnsi(a.title, inner).map((t) => bright.bold(t)),
         ...(a.detail.length ? [''] : []),
         ...a.detail.flatMap((t) => wrapAnsi(t, inner)).map((t) => dim(t)),
       ];
@@ -1406,7 +1525,7 @@ export class Screen {
         const what = printable(c.what ?? '');
         return { text: printable(c.name.padEnd(nameWidth)) + dim(what), plain: printable(c.name.padEnd(nameWidth)) + what, chosen: i === index };
       });
-      hint = 'enter runs · tab completes · esc closes';
+      hint = items[0]?.from === undefined ? 'enter runs · tab completes · esc closes' : 'enter or tab adds the file · esc closes';
     }
 
     // Fit: borders, a title and its gap, the hint - and the rows in what is left.
@@ -1425,10 +1544,11 @@ export class Screen {
     const paint = sky;
     const line = (content) => boxRow(` ${content}`, width, paint);
     const out = [boxTop(width, paint)];
-    if (title) out.push(line(chalk.bold.white(clip(title, inner))), line(''));
+    if (title) out.push(line(bright.bold(clip(title, inner))), line(''));
     for (const r of shown) {
       if (r.warn) out.push(line(theme.warn(`✗ ${bare(r.text)}`)));
-      else if (r.chosen) out.push(paint(BOX.v) + SELECTED(padVis(` ${clip(bare(r.plain ?? r.text), inner)}`, width - 2)) + paint(BOX.v));
+      // Without colour the chosen row would look like every other: it gets a ›.
+      else if (r.chosen) out.push(paint(BOX.v) + SELECTED(padVis(`${chalk.level === 0 ? '›' : ' '}${clip(bare(r.plain ?? r.text), inner)}`, width - 2)) + paint(BOX.v));
       // boxRow cuts at the border by what shows; clip() counts colour codes
       // as letters and could cut one in half, leaving "22…" on screen.
       else out.push(line(r.sub ? `  ${r.text}` : r.text));
@@ -1533,53 +1653,101 @@ export class Screen {
    * very fast. Without it every newline in the paste reads as Enter, so a
    * pasted block submits itself a line at a time and arrives as forty
    * messages. Inside the markers a newline is just a character.
+   *
+   * A big paste (more than a few lines) is shown as "[pasted 800 lines]" and
+   * the whole text is kept aside and sent in its place: eight hundred rows in
+   * the input box pushed the screen apart. Pieces of one paste that arrive in
+   * separate reads (a terminal with no markers) are joined into that one.
    */
-  onPaste(text) {
+  onPaste(text, { more = false } = {}) {
     const clean = String(text).replace(/\r\n?/g, '\n');
-    this.buffer = this.buffer.slice(0, this.cursor) + clean + this.buffer.slice(this.cursor);
-    this.cursor += clean.length;
+    const burst = more && this.burst && this.burst.end === this.cursor ? this.burst : null;
+    const whole = (burst?.text ?? '') + clean;
+    const start = burst ? burst.start : this.cursor;
+    const lines = whole.split('\n').length;
+    let shown = whole;
+    if (lines > PASTE_LINES || whole.length > PASTE_CHARS) {
+      shown = `[pasted ${lines} lines]`;
+      let n = 1;
+      while (this.pastes.has(shown) && this.pastes.get(shown) !== whole) shown = `[pasted ${lines} lines #${++n}]`;
+      this.pastes.set(shown, whole);
+    }
+    const before = this.buffer.slice(0, start);
+    const after = this.buffer.slice(burst ? burst.end : this.cursor);
+    this.buffer = before + shown + after;
+    this.cursor = start + shown.length;
+    this.burst = more ? { start, end: this.cursor, text: whole } : null;
+    this.paletteIndex = 0;
     this.render();
   }
 
-  onData(chunk) {
-    // Pasted text first: it is wrapped in markers and must not be read as
-    // keys, or its newlines submit it in pieces.
-    const paste = /\[200~([\s\S]*?)\[201~/g;
-    if (paste.test(chunk)) {
-      paste.lastIndex = 0;
-      let at = 0;
-      let m;
-      while ((m = paste.exec(chunk))) {
-        if (m.index > at) this.onData(chunk.slice(at, m.index));
-        this.onPaste(m[1]);
-        at = m.index + m[0].length;
-      }
-      if (at < chunk.length) this.onData(chunk.slice(at));
-      return;
-    }
-    // An unterminated paste: hold what has arrived and wait for the rest.
-    const open = chunk.indexOf('[200~');
-    if (open !== -1) {
-      if (open > 0) this.onData(chunk.slice(0, open));
-      this.pasting = chunk.slice(open + 6);
-      return;
-    }
-    if (this.pasting !== undefined && this.pasting !== null) {
-      const close = chunk.indexOf('[201~');
-      if (close === -1) { this.pasting += chunk; return; }
-      this.onPaste(this.pasting + chunk.slice(0, close));
-      this.pasting = null;
-      const after = chunk.slice(close + 6);
-      if (after) this.onData(after);
-      return;
-    }
+  /** The text to send: every "[pasted N lines]" put back as the paste it stands for. */
+  expandPastes(text) {
+    return String(text).replace(/\[pasted \d+ lines(?: #\d+)?\]/g, (token) => this.pastes.get(token) ?? token);
+  }
 
+  /** Raw terminal input: pastes first, then everything else as keys. */
+  onData(chunk) {
+    clearTimeout(this.heldTimer);
+    let data = this.held + chunk;
+    this.held = '';
+    // Pasted text: it is wrapped in markers and must not be read as keys, or
+    // its newlines submit it in pieces. The markers themselves may arrive cut
+    // in two, and an 800-line paste arrives in many reads.
+    for (;;) {
+      if (this.pasting !== null) {
+        const end = data.indexOf(PASTE_END);
+        if (end === -1) {
+          const keep = partialTail(data, PASTE_END);
+          this.pasting += data.slice(0, data.length - keep.length);
+          this.held = keep;
+          return;
+        }
+        this.onPaste(this.pasting + data.slice(0, end));
+        this.pasting = null;
+        data = data.slice(end + PASTE_END.length);
+        continue;
+      }
+      const start = data.indexOf(PASTE_START);
+      if (start === -1) break;
+      if (start > 0) this.onTyped(data.slice(0, start));
+      this.pasting = '';
+      data = data.slice(start + PASTE_START.length);
+    }
+    if (data) this.onTyped(data);
+  }
+
+  onTyped(data) {
     // UCODE_DEBUG_KEYS=1 logs every byte the terminal sends to
     // ~/.ucode/keys.log. Whether mouse reporting works at all depends on the
     // terminal forwarding it; this is how to find out.
     if (process.env.UCODE_DEBUG_KEYS) {
-      appendFile(path.join(homedir(), '.ucode', 'keys.log'), `${JSON.stringify(chunk)}\n`).catch(() => {});
+      appendFile(path.join(homedir(), '.ucode', 'keys.log'), `${JSON.stringify(data)}\n`).catch(() => {});
     }
+
+    // A sequence cut off at the end of the read (a lone Esc, "Esc [", "Esc [ 1 ;")
+    // waits for the rest rather than being read as an Esc key, which would
+    // stop the turn. A real Esc press is a lone Esc: it goes through after a moment.
+    // The terminal's answer about its background colour is not typing.
+    data = data.replace(/\x1b\]11;rgb:([0-9a-f]+)\/([0-9a-f]+)\/([0-9a-f]+)(?:\x07|\x1b\\)/gi, (all, r, g, b) => {
+      const part = (h) => parseInt(h, 16) / (16 ** h.length - 1);
+      setLightMode(0.299 * part(r) + 0.587 * part(g) + 0.114 * part(b) > 0.6);
+      this.reflow(); // answers already on screen take the light colours too
+      this.render();
+      return '';
+    });
+    const tail = /\x1b(?:\[M[\s\S]{0,2}|\[[0-9;<?]*|\](?:11;[^\x07\x1b]*)?|O)?$/.exec(data);
+    if (tail) {
+      this.held = tail[0];
+      data = data.slice(0, tail.index);
+      this.heldTimer = setTimeout(() => {
+        const held = this.held;
+        this.held = '';
+        if (held === ESC) this.onKey(ESC);   // anything longer was never a key
+      }, (tail[0] === ESC ? 50 : 120));
+      this.heldTimer.unref?.();
+    }
+    if (!data) return;
 
     // Pull mouse reports out of the chunk wherever they sit. Anchoring the
     // match to the whole chunk meant a wheel event arriving alongside any
@@ -1591,8 +1759,8 @@ export class Screen {
     const mouse = /\x1b\[<(\d+);(\d+);(\d+)([Mm])|\x1b\[M([\s\S])([\s\S])([\s\S])/g;
     let match;
 
-    while ((match = mouse.exec(chunk)) !== null) {
-      rest += chunk.slice(index, match.index);
+    while ((match = mouse.exec(data)) !== null) {
+      rest += data.slice(index, match.index);
       index = match.index + match[0].length;
       if (match[1] !== undefined) {
         this.onMouse(Number(match[1]), Number(match[2]), Number(match[3]), match[4]);
@@ -1605,19 +1773,30 @@ export class Screen {
         );
       }
     }
-    rest += chunk.slice(index);
+    rest += data.slice(index);
 
     // A chunk carrying a line break *and* other text did not come from a
     // keyboard: nobody types a newline in the middle of a burst. Many
     // terminals, Windows ones especially, send a paste with no markers at
     // all, so without this every newline in it reads as Enter and the paste
-    // submits itself a line at a time.
-    if (looksPasted(rest)) { this.onPaste(rest); return; }
+    // submits itself a line at a time. The reads that follow within a moment
+    // are the rest of the same paste, whatever they end with.
+    const now = Date.now();
+    if (looksPasted(rest) || (this.burstUntil > now && rest && !rest.includes(ESC))) {
+      this.burstUntil = now + 60;
+      this.onPaste(rest, { more: true });
+      return;
+    }
+    this.burst = null;
 
     const keys = splitKeys(rest);
-    // Under a question, a wheel notch (three arrows in one go) scrolls the
-    // conversation behind it, so reading back never moves the answer to Yes.
-    if (this.asking && keys.length > 1 && keys.every((k) => k === `${ESC}[A` || k === `${ESC}[B`)) {
+    // A wheel notch arrives as arrow keys, several in one read: that scrolls
+    // the conversation (under a question too, so reading back never moves the
+    // answer to Yes). One arrow on its own is a key press, and while a list or
+    // popup is open the arrows are its own: they scroll /help, move the picker.
+    if (keys.length > 1 && keys.every((k) => k === `${ESC}[A` || k === `${ESC}[B`)
+      && (this.asking || !(this.panelOpen || this.picker || this.paletteItems().length))) {
+      this.wheelAt = Date.now();
       this.scrollBy(keys[0] === `${ESC}[A` ? 3 : -3);
       return;
     }
@@ -1627,6 +1806,7 @@ export class Screen {
   onMouse(button, col, row, press) {
     // Wheel reports set bit 6; bit 0 says which way.
     if (button >= 64) {
+      this.wheelAt = Date.now();
       this.scrollBy(button % 2 === 0 ? 3 : -3);
       return;
     }
@@ -1660,6 +1840,61 @@ export class Screen {
     return files;
   }
 
+  // -- editing the line ----------------------------------------------------
+  // All of it by whole characters as a person sees them: an emoji, a flag, an
+  // accented letter or a Hindi syllable is deleted and stepped over as one.
+
+  insert(text) {
+    this.buffer = this.buffer.slice(0, this.cursor) + text + this.buffer.slice(this.cursor);
+    this.cursor += text.length;
+  }
+
+  /** Take out [from, to). A "[pasted N lines]" mark goes whole. */
+  erase(from, to) {
+    if (from >= to) return;
+    const pasteMark = /\[pasted \d+ lines(?: #\d+)?\]/g;
+    for (const m of this.buffer.matchAll(pasteMark)) {
+      const [a, b] = [m.index, m.index + m[0].length];
+      if (from < b && to > a) { from = Math.min(from, a); to = Math.max(to, b); }
+    }
+    this.buffer = this.buffer.slice(0, from) + this.buffer.slice(to);
+    this.cursor = from;
+  }
+
+  before(i) {
+    let at = 0;
+    for (const g of graphemes(this.buffer)) { if (at + g.length >= i) return at; at += g.length; }
+    return 0;
+  }
+
+  after(i) {
+    let at = 0;
+    for (const g of graphemes(this.buffer)) { at += g.length; if (at > i) return at; }
+    return this.buffer.length;
+  }
+
+  wordLeft(i) {
+    return this.buffer.slice(0, i).replace(/\S+\s*$|\s+$/, '').length;
+  }
+
+  wordRight(i) {
+    return i + (/^\s*\S*/.exec(this.buffer.slice(i))?.[0].length ?? 0);
+  }
+
+  /** Up or down one line of what is being written, keeping the column. */
+  moveLine(by) {
+    const start = this.buffer.lastIndexOf(NEWLINE, this.cursor - 1) + 1;
+    const col = this.cursor - start;
+    if (by < 0) {
+      const prevStart = this.buffer.lastIndexOf(NEWLINE, start - 2) + 1;
+      this.cursor = Math.min(prevStart + col, start - 1);
+    } else {
+      const end = this.buffer.indexOf(NEWLINE, this.cursor);
+      const nextEnd = this.buffer.indexOf(NEWLINE, end + 1);
+      this.cursor = Math.min(end + 1 + col, nextEnd < 0 ? this.buffer.length : nextEnd);
+    }
+  }
+
   onKey(key) {
     // A question takes the arrows, pgup/pgdn, esc and enter; letters are typing.
     if (this.asking) {
@@ -1683,16 +1918,34 @@ export class Screen {
       return;
     }
 
-    // The command palette: shown while a "/command" is being typed.
+    // The command palette: shown while a "/command" is being typed, and the
+    // file list while an "@name" is.
     const palette = this.paletteItems();
     if (palette.length) {
       const last = palette.length - 1;
       const at = Math.min(this.paletteIndex ?? 0, last);
+      const hit = palette[at];
+      // A command replaces the line; a file replaces just the "@name" and keeps typing.
+      const complete = () => {
+        if (hit.from === undefined) { this.buffer = hit.name; this.cursor = hit.name.length; }
+        else {
+          this.buffer = `${this.buffer.slice(0, hit.from)}${hit.name} ${this.buffer.slice(this.cursor)}`;
+          this.cursor = hit.from + hit.name.length + 1;
+        }
+        this.paletteIndex = 0;
+      };
       if (key === `${ESC}[A`) { this.paletteIndex = at === 0 ? last : at - 1; this.render(); return; }
       if (key === `${ESC}[B`) { this.paletteIndex = at === last ? 0 : at + 1; this.render(); return; }
-      if (key === '\t') { this.buffer = palette[at].name; this.cursor = this.buffer.length; this.paletteIndex = 0; this.render(); return; }
-      if (key === ESC) { this.buffer = ''; this.cursor = 0; this.paletteIndex = 0; this.render(); return; }
-      if (key === '\r' || key === '\n') { this.buffer = palette[at].name; this.cursor = this.buffer.length; this.paletteIndex = 0; }
+      if (key === '\t') { complete(); this.render(); return; }
+      if (key === ESC) {
+        if (hit.from === undefined) { this.buffer = ''; this.cursor = 0; }
+        else { this.dismissedAt = this.buffer; }
+        this.paletteIndex = 0; this.render(); return;
+      }
+      if (key === '\r') {
+        complete();
+        if (hit.from !== undefined) { this.render(); return; }
+      }
     }
 
     // An open picker owns the keyboard until it closes.
@@ -1735,14 +1988,28 @@ export class Screen {
     if (!this.asking && direct && (direct.key.startsWith(ESC) || direct.key < ' ') && direct.key !== '\r') { this.runBind(direct.action); return; }
 
     switch (key) {
-      case '\r':
-      case '\n': {
-        const text = this.buffer;
+      // Ctrl+J, Alt+Enter and Shift+Enter (where the terminal can tell it
+      // apart from Enter) add a line; so does a line ending in a backslash (but not a Windows
+      // path such as C:\proj\, which has another inside it: that sends).
+      case '\n':
+      case `${ESC}\r`:
+        this.insert(NEWLINE);
+        break;
+
+      case '\r': {
+        if (this.cursor === this.buffer.length && /(^|\s)[^\s\\]*\\$/.test(this.buffer) && !this.masked && !this.pendingPrompt) {
+          this.buffer = this.buffer.slice(0, -1) + NEWLINE;
+          this.cursor = this.buffer.length;
+          break;
+        }
+        const shown = this.buffer;
+        const text = this.expandPastes(shown);   // sent whole, shown as "[pasted 800 lines]"
         this.buffer = '';
         this.cursor = 0;
         this.historyIndex = -1;
+        this.draft = '';
         if (text.trim() && !this.masked) {
-          this.history.unshift(text);
+          if (this.history[0] !== shown) this.history.unshift(shown);
           // Answers to a y/N or a numbered pick are not messages, so they are
           // not echoed: the prompt reports its own outcome.
           // Nor are commands: they answer in a popup or a line of their own,
@@ -1751,7 +2018,7 @@ export class Screen {
           if (isQuietCommand(text)) {
             if (this.busy()) this.flash(`${text.trim()} runs when this turn ends`);
           } else if (!this.pendingPrompt) {
-            this.userMessage(text);
+            this.userMessage(shown);
             for (const f of this.attachments) this.push(dim(`  + ${path.basename(f)}`));
           }
         }
@@ -1762,12 +2029,28 @@ export class Screen {
 
       case '\x7f':  // backspace
       case '\b':
-        if (this.cursor > 0) {
-          this.buffer = this.buffer.slice(0, this.cursor - 1) + this.buffer.slice(this.cursor);
-          this.cursor--;
-        }
+        this.erase(this.before(this.cursor), this.cursor);
         this.paletteIndex = 0;
         break;
+
+      case `${ESC}[3~`: // delete
+        this.erase(this.cursor, this.after(this.cursor));
+        break;
+
+      case `${ESC}[3;5~`:   // ctrl+delete
+      case `${ESC}d`:       // alt+d
+        this.erase(this.cursor, this.wordRight(this.cursor));
+        break;
+
+      case `${ESC}\x7f`:    // alt+backspace
+        this.erase(this.wordLeft(this.cursor), this.cursor);
+        break;
+
+      case '\x0b': {        // ctrl+k — to the end of the line
+        const end = this.buffer.indexOf(NEWLINE, this.cursor);
+        this.erase(this.cursor, end === this.cursor ? end + 1 : end < 0 ? this.buffer.length : end);
+        break;
+      }
 
       case '\x03':  // ctrl+c
         if (this.status.busy && this.onInterrupt) this.onInterrupt();
@@ -1796,22 +2079,20 @@ export class Screen {
         break;
       }
 
-      case '\x17': { // ctrl+w — delete the word before the cursor
-        const before = this.buffer.slice(0, this.cursor).replace(/\S+\s*$/, '');
-        this.buffer = before + this.buffer.slice(this.cursor);
-        this.cursor = before.length;
+      case '\x17':  // ctrl+w — delete the word before the cursor
+        this.erase(this.wordLeft(this.cursor), this.cursor);
         break;
-      }
 
       case '\x0f':  // ctrl+o — the "+ file" button, for terminals that send no clicks
         this.onAttach?.();
         return;
 
-      case '\x15':  // ctrl+u — clear the line; on an empty line, the attached files
+      case '\x15': { // ctrl+u — to the start of the line; on an empty line, the attached files
         if (!this.buffer) this.attachments = [];
-        this.buffer = this.buffer.slice(this.cursor);
-        this.cursor = 0;
+        const from = this.buffer.lastIndexOf(NEWLINE, this.cursor - 1) + 1;
+        this.erase(from === this.cursor ? Math.max(0, from - 1) : from, this.cursor);
         break;
+      }
 
       case ESC:     // esc — stop the turn in flight
         if (this.onInterrupt) this.onInterrupt();
@@ -1823,40 +2104,72 @@ export class Screen {
         break;
       }
 
-      // With an empty line the arrows scroll the conversation; once there is
-      // something typed they walk history. Terminals often swallow PgUp and
-      // PgDn for their own scrollback, so this is the path that always works.
-      case `${ESC}[A`:
-        if (!this.buffer) { this.scrollBy(2); return; }
-        if (this.history.length) {
-          this.historyIndex = Math.min(this.historyIndex + 1, this.history.length - 1);
-          this.buffer = this.history[this.historyIndex] ?? '';
-          this.cursor = this.buffer.length;
-        }
-        break;
-
-      case `${ESC}[B`:
-        if (!this.buffer) { this.scrollBy(-2); return; }
-        this.historyIndex = Math.max(this.historyIndex - 1, -1);
-        this.buffer = this.historyIndex === -1 ? '' : (this.history[this.historyIndex] ?? '');
+      // Up and down move through the lines of a message being written, and
+      // then through what was sent before. With nothing sent yet they scroll
+      // the conversation; PgUp, PgDn and ctrl+arrows always do.
+      case `${ESC}[A`: {
+        const line = this.buffer.lastIndexOf(NEWLINE, this.cursor - 1);
+        if (this.cursor > 0 && line >= 0) { this.moveLine(-1); break; }
+        // On an empty line one Up recalls the last message, unless the person is reading
+        // back (scrolled up, or the wheel just turned): on Windows a wheel step is an arrow.
+        if (!this.buffer && (!this.history.length || this.scroll > 0 || Date.now() - (this.wheelAt ?? 0) < 400)) { this.scrollBy(2); return; }
+        if (!this.history.length) break;
+        if (this.historyIndex === -1) this.draft = this.buffer;
+        this.historyIndex = Math.min(this.historyIndex + 1, this.history.length - 1);
+        this.buffer = this.history[this.historyIndex] ?? '';
         this.cursor = this.buffer.length;
         break;
+      }
+
+      case `${ESC}[B`: {
+        if (this.buffer.indexOf(NEWLINE, this.cursor) >= 0) { this.moveLine(1); break; }
+        if (this.historyIndex === -1) { if (!this.buffer) { this.scrollBy(-2); return; } break; }
+        this.historyIndex -= 1;
+        this.buffer = this.historyIndex === -1 ? this.draft : (this.history[this.historyIndex] ?? '');
+        this.cursor = this.buffer.length;
+        break;
+      }
 
       case `${ESC}[1;5A`: this.scrollBy(2); return;   // ctrl+up
       case `${ESC}[1;5B`: this.scrollBy(-2); return;  // ctrl+down
       case `${ESC}[5~`: this.scrollBy(this.viewportHeight()); return;
       case `${ESC}[6~`: this.scrollBy(-this.viewportHeight()); return;
 
-      case `${ESC}[H`: this.scrollBy(this.lines.length); return;
-      case `${ESC}[F`: this.scroll = 0; this.render(); return;
+      // Home and End: the ends of the line being written; with nothing
+      // written, the top and bottom of the conversation.
+      case `${ESC}[H`:
+      case `${ESC}[1~`:
+      case `${ESC}[7~`:
+        if (!this.buffer) { this.scrollBy(this.lines.length); return; }
+        this.cursor = this.buffer.lastIndexOf(NEWLINE, this.cursor - 1) + 1;
+        break;
+      case `${ESC}[F`:
+      case `${ESC}[4~`:
+      case `${ESC}[8~`: {
+        if (!this.buffer) { this.scroll = 0; this.render(); return; }
+        const end = this.buffer.indexOf(NEWLINE, this.cursor);
+        this.cursor = end < 0 ? this.buffer.length : end;
+        break;
+      }
 
-      case `${ESC}[C`: this.cursor = Math.min(this.cursor + 1, this.buffer.length); break;
-      case `${ESC}[D`: this.cursor = Math.max(this.cursor - 1, 0); break;
+      case `${ESC}[C`: this.cursor = this.after(this.cursor); break;
+      case `${ESC}[D`: this.cursor = this.before(this.cursor); break;
+      case `${ESC}[1;5C`:   // ctrl+right
+      case `${ESC}[1;3C`:   // alt+right
+      case `${ESC}[5C`:
+      case `${ESC}f`:       // alt+f
+        this.cursor = this.wordRight(this.cursor);
+        break;
+      case `${ESC}[1;5D`:
+      case `${ESC}[1;3D`:
+      case `${ESC}[5D`:
+      case `${ESC}b`:       // alt+b
+        this.cursor = this.wordLeft(this.cursor);
+        break;
 
       default:
         if (key >= ' ' && !key.startsWith(ESC)) {
-          this.buffer = this.buffer.slice(0, this.cursor) + key + this.buffer.slice(this.cursor);
-          this.cursor += key.length;
+          this.insert(key);
           this.paletteIndex = 0;
         } else {
           return;
@@ -2065,6 +2378,35 @@ export function looksPasted(chunk) {
   return true;
 }
 
+/** The longest end of `text` that is the start of `marker`: a marker cut in two by a read. */
+function partialTail(text, marker) {
+  for (let n = Math.min(marker.length - 1, text.length); n > 0; n--) {
+    if (marker.startsWith(text.slice(-n))) return text.slice(-n);
+  }
+  return '';
+}
+
+/**
+ * A key reported the new way (kitty "ESC [ code ; mods u", xterm
+ * modifyOtherKeys "ESC [ 27 ; mods ; code ~") as the key it has always been.
+ * Shift+Enter, Alt+Enter and Ctrl+Enter all become "Alt+Enter", which adds a
+ * line; Esc, Ctrl+letter and Alt+letter come out as their old bytes.
+ */
+export function legacyKey(code, mods) {
+  const m = Math.max(0, (Number(mods) || 1) - 1);       // 1 shift, 2 alt, 4 ctrl
+  const alt = Boolean(m & 2);
+  const ctrl = Boolean(m & 4);
+  const chr = String.fromCodePoint(code);
+  if (code === 13) return m & 7 ? `${ESC}\r` : '\r';
+  if (code === 27) return ESC;
+  if (code === 9) return m & 1 ? `${ESC}[Z` : '\t';
+  if (code === 127 || code === 8) return alt ? `${ESC}\x7f` : '\x7f';
+  if (ctrl && !alt && /[a-z]/i.test(chr)) return String.fromCharCode(chr.toLowerCase().charCodeAt(0) - 96);
+  if (m & ~1 && !(m & 8) && !ctrl && alt && code >= 32) return ESC + chr;
+  if (!(m & ~1) && code >= 32) return chr;           // a plain or shifted character
+  return '';
+}
+
 export function splitKeys(chunk) {
   const keys = [];
   let i = 0;
@@ -2075,10 +2417,26 @@ export function splitKeys(chunk) {
 
     const rest = chunk.slice(i);
     const csi = /^\x1b\[[0-9;?]*[A-Za-z~]/.exec(rest);
-    if (csi) { keys.push(csi[0]); i += csi[0].length; continue; }
+    if (csi) {
+      i += csi[0].length;
+      const [params, final] = [csi[0].slice(2, -1).split(';'), csi[0].at(-1)];
+      if (final === 'u') { const k = legacyKey(Number(params[0]), params[1]); if (k) keys.push(k); }
+      else if (final === '~' && params[0] === '27' && params.length === 3) { const k = legacyKey(Number(params[2]), params[1]); if (k) keys.push(k); }
+      else keys.push(csi[0]);
+      continue;
+    }
 
     const ss3 = /^\x1bO([A-Za-z])/.exec(rest);
     if (ss3) { keys.push(`${ESC}[${ss3[1]}`); i += ss3[0].length; continue; }
+
+    // Alt+key arrives as Esc and the key in one read. It is one key, not an
+    // Esc press followed by a letter: Esc stops the turn in flight.
+    if (rest.length > 1 && rest[1] !== ESC && rest[1] !== '[') {
+      const next = String.fromCodePoint(rest.codePointAt(1));
+      keys.push(ESC + next);
+      i += 1 + next.length;
+      continue;
+    }
 
     keys.push(ESC);
     i++;

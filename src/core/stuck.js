@@ -11,12 +11,13 @@
  * "you have tried exactly this before".
  *
  * So each finished tool call becomes an event, and the recent events are
- * checked for four patterns:
+ * checked for five patterns:
  *
  *   repeat     the same call, with the same arguments, failing the same way
  *   identical  edits refused because old_string and new_string are the same
  *   reread     reading a file whose unchanged text is still in view
  *   build      a build failing with the same error text
+ *   same       the same call giving the same result again and again, however it went
  *
  * The first time a pattern reaches its threshold, the result that completed it
  * carries a firm, specific note: what was repeated, the error, what to do
@@ -33,7 +34,7 @@ import { createHash } from 'node:crypto';
 export const WINDOW = 20;
 
 /** Occurrences inside the window that make a hit. */
-export const THRESHOLDS = { repeat: 3, identical: 2, reread: 1, build: 3 };
+export const THRESHOLDS = { repeat: 3, identical: 2, reread: 1, build: 3, same: 5 };
 
 const hash = (s) => createHash('sha1').update(String(s)).digest('hex').slice(0, 16);
 
@@ -109,7 +110,11 @@ export function eventFor(call, { out, err, rereads = [] } = {}) {
     } else {
       event.error = buildErrors(out.content).slice(0, 400);
     }
+    return event;
   }
+  // A call that worked and said the same as before has changed nothing: polling something
+  // that really changes gives different text each time, so it never matches itself.
+  if (out) event.same = `${event.sig}:${hash(out.content)}`;
   return event;
 }
 
@@ -156,6 +161,11 @@ export function detect(events, { window = WINDOW, thresholds = THRESHOLDS } = {}
       : null;
   }
 
+  if (last.same) {
+    const count = recent.filter((e) => e.same === last.same).length;
+    return count >= thresholds.same ? { pattern: 'same', key: `same:${last.same}`, count, tool: last.tool } : null;
+  }
+
   return null;
 }
 
@@ -165,6 +175,7 @@ export function describeHit(hit) {
     case 'identical': return 'making edits that change nothing';
     case 'build': return 'rebuilding on the same errors';
     case 'reread': return 're-reading files it already has';
+    case 'same': return 'repeating the same call';
     default: return `repeating a failing ${hit.tool}`;
   }
 }
@@ -216,6 +227,9 @@ export function nudge(hit, { switched = false } = {}) {
       return switched
         ? `${lead}Work from the file text already in this conversation instead of reading it again.`
         : '';
+    case 'same':
+      return `${lead}STOP - ${hit.tool} has now been called ${hit.count} times with exactly these arguments, and it gave the same ` +
+        'result every time. Calling it again changes nothing. Use what it already told you, or take a different route.';
     default:
       return `${lead}STOP - this is the ${nth(hit.count)} time ${hit.tool} has been called with exactly ` +
         `these arguments, and it failed the same way every time (${hit.kind}: ${oneLine(hit.error)}). ` +

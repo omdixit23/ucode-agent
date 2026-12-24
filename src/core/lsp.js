@@ -12,6 +12,7 @@ import { readFile } from 'node:fs/promises';
 import { readFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
+import { withoutSecrets } from './settings.js';
 
 const SERVERS = [
   { ext: /\.(ts|tsx|mts|cts)$/, cmd: 'typescript-language-server', args: ['--stdio'], lang: (f) => (f.endsWith('x') ? 'typescriptreact' : 'typescript') },
@@ -52,6 +53,7 @@ export class Lsp {
     const win = process.platform === 'win32';
     const child = spawn(win ? [cmd, ...args].map((a) => `"${a}"`).join(' ') : cmd, win ? [] : args, {
       cwd: this.root, shell: win, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
+      env: withoutSecrets(process.env),
     });
     const s = { child, id: 0, docs: new Map(), pending: new Map(), dead: false, restarts: old ? old.restarts + 1 : 0 };
     this.servers.set(spec.cmd, s);

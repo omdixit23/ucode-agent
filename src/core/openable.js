@@ -26,6 +26,13 @@ const attr = (attrs, name) => new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|
 const valueOf = (m) => m && (m[1] ?? m[2] ?? m[3]);
 const LOCAL_SRC = (src) => src && !/^(?:[a-z]+:|\/\/)/i.test(src);
 
+/** Is this file, as the disk really has it (links followed), in the app folder? */
+async function inApp(root, file) {
+  const real = async (p) => fs.realpath(p).catch(() => path.resolve(p));
+  const rel = path.relative(await real(root), await real(file));
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
 class Skip extends Error {}
 
 /** Rewrite every local module script in dir/<file>. Returns the scripts changed. */
@@ -44,10 +51,12 @@ export async function makeOpenable(dir, file = 'index.html') {
   const done = new Set(); // the same script twice on a page is rewritten once
   for (const { tag, attrs, src } of tags) {
     const entry = path.resolve(dir, src.split(/[?#]/)[0]);
+    // A page can name any path; only this folder's own files are rewritten.
+    if (!(await inApp(dir, entry))) continue;
     if (!done.has(entry)) {
       let code;
       try {
-        code = await bundle(entry);
+        code = await bundle(entry, dir);
       } catch (err) {
         if (err instanceof Skip || err?.code === 'ENOENT' || err instanceof SyntaxError) continue;
         throw err;
@@ -65,12 +74,13 @@ export async function makeOpenable(dir, file = 'index.html') {
 }
 
 /** The entry and everything it imports, as one classic script. */
-async function bundle(entry) {
+async function bundle(entry, root) {
   const order = [];
   const seen = new Map(); // file -> 'visiting' | module
   const visit = async (file) => {
     if (seen.get(file) === 'visiting') throw new Skip('import cycle');
     if (seen.has(file)) return seen.get(file);
+    if (!(await inApp(root, file))) throw new Skip('import from outside the app');
     seen.set(file, 'visiting');
     const mod = await transform(file, file !== entry, visit);
     seen.set(file, mod);

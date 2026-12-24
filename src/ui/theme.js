@@ -11,6 +11,23 @@
 
 import chalk from 'chalk';
 
+/**
+ * Is the terminal's background light? COLORFGBG ("15;0": white on black) says
+ * so on terminals that set it, and UCODE_LIGHT=1 or 0 says it for the rest;
+ * the full screen also asks the terminal itself (see setLightMode).
+ */
+export function isLightTerminal(env = process.env) {
+  if (env.UCODE_LIGHT === '1') return true;
+  if (env.UCODE_LIGHT === '0') return false;
+  const bg = Number(String(env.COLORFGBG ?? '').split(';').at(-1));
+  return Number.isInteger(bg) && bg >= 7 && bg !== 8;   // 7 and 15 are the light ends of the palette
+}
+
+export let LIGHT = isLightTerminal();
+
+/** Text that stands out: white on a dark terminal, the terminal's own text colour on a light one, where white would vanish. */
+export let bright = LIGHT ? chalk.reset : chalk.white;
+
 // One hue, three weights. Anything that needs a fourth is asking for emphasis
 // it has not earned. The hue is the user's to change ("make ucode orange"):
 // these are `let`, so every module that imported them sees a new look the
@@ -60,15 +77,15 @@ export const theme = {
   sky,
   deep,
   dim,
-  text: chalk.white,
+  text: bright,
   error: chalk.red,
   warn: chalk.hex('#e0a030'),
   ok: chalk.hex('#3fb950'),
 };
 
 /** Tints for a diff: enough colour to scan, dim enough to read code through. */
-export const ADDED = chalk.bgHex('#0e2a1a').hex('#7ee2a8');
-export const REMOVED = chalk.bgHex('#331319').hex('#f2939c');
+export let ADDED = LIGHT ? chalk.bgHex('#d3f2dc').hex('#14532d') : chalk.bgHex('#0e2a1a').hex('#7ee2a8');
+export let REMOVED = LIGHT ? chalk.bgHex('#fbd9dd').hex('#7f1d1d') : chalk.bgHex('#331319').hex('#f2939c');
 
 export const BANNER = [
   '██╗   ██╗ ██████╗ ██████╗ ██████╗ ███████╗',
@@ -197,13 +214,30 @@ const WIDE_SYMBOLS = new Set([
   0x2757, 0x2795, 0x2796, 0x2797, 0x27b0, 0x27bf, 0x2b1b, 0x2b1c, 0x2b50, 0x2b55,
 ]);
 
+/**
+ * Marks that sit on the letter before them (Mn, Me: accents, Thai tone marks,
+ * Arabic harakat) take no column. Spacing vowel signs (Mc: Hindi ा ि ी) do take
+ * one, as in every wcwidth: counting them as zero made Hindi rows too wide.
+ */
+const MARK = /^[\p{Mn}\p{Me}]$/u;
+
+/**
+ * The old Windows console (cmd, powershell.exe in its own window) gives every
+ * code point its own cell: measured on it, "नमस्ते" took 6, "e" + accent 2 and a
+ * flag 4. Counting those narrower tore every row, so there a mark counts one:
+ * that can only leave a spare gap. Windows Terminal and the rest keep real widths.
+ */
+let legacy = process.platform === 'win32' && !process.env.WT_SESSION && !process.env.TERM_PROGRAM;
+export function setLegacyWidth(on) { legacy = !!on; }
+
 export function charWidth(code) {
-  // Zero: combining marks, joiners, variation selectors.
-  if ((code >= 0x0300 && code <= 0x036f)
+  // Zero: combining marks of every script, joiners, variation selectors.
+  if (code >= 0x0300 && (MARK.test(String.fromCodePoint(code))
     || (code >= 0x200b && code <= 0x200f)
     || (code >= 0xfe00 && code <= 0xfe0f)
     || (code >= 0xe0100 && code <= 0xe01ef)
-    || code === 0x200d) return 0;
+    || (code >= 0xe0020 && code <= 0xe007f))) return legacy && code !== 0xfe0f && code !== 0x200b ? 1 : 0;
+  if (code < 0x20 || (code >= 0x7f && code < 0xa0)) return 0;
 
   // Two: the wide and fullwidth blocks, and the emoji planes.
   if ((code >= 0x1100 && code <= 0x115f)
@@ -230,37 +264,82 @@ export function charWidth(code) {
   return 1;
 }
 
+const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+const EMOJI_WIDE = /\p{Emoji_Presentation}|\p{Regional_Indicator}|[\u{1F3FB}-\u{1F3FF}]/u;
+const EMOJI_JOINED = /\p{Extended_Pictographic}\u200d/u;
+const HANGUL_JAMO = /[\u1100-\u11ff\ua960-\ua97f\ud7b0-\ud7ff]/;
+/** Printable ASCII and Latin-1 letters: one cell each, no clusters to find. */
+const SIMPLE = /^[\x20-\x7e\u00a0-\u02ff]*$/;
+
+/**
+ * The characters a person sees as one: "é" written as e + accent, a flag (two
+ * regional indicators), a thumbs-up with a skin tone, a family (people joined
+ * with zero-width joiners), a Devanagari syllable with its vowel sign. Cursor
+ * moves and deletes act on these, never on half of one.
+ */
+export function graphemes(text) {
+  const t = String(text ?? '');
+  if (SIMPLE.test(t)) return [...t];
+  return [...segmenter.segment(t)].map((x) => x.segment);
+}
+
+/**
+ * Columns one grapheme takes. An emoji sequence is two cells whatever it joins
+ * (a flag, a skin tone, a family) — counting each piece gave four or six and
+ * tore the row. Otherwise the pieces add up, and marks that sit on a letter add
+ * nothing, so Hindi, Thai and Arabic count one cell per letter and spacing sign.
+ * U+FE0F adds nothing either: padVis drops it, so what is measured is what is
+ * drawn.
+ */
+export function clusterWidth(g) {
+  if (g.length === 1) return charWidth(g.charCodeAt(0));
+  let width = 0;
+  for (const ch of g) width += charWidth(ch.codePointAt(0));
+  if (legacy) return width;
+  if (EMOJI_WIDE.test(g) || EMOJI_JOINED.test(g) || HANGUL_JAMO.test(g)) return 2;
+  // Hindi, Thai and the like: every letter and spacing vowel sign takes its own
+  // cell, only the marks that sit on a letter do not. (Taking the widest piece
+  // counted a whole conjunct as one cell and ran rows past the edge.)
+  return width;
+}
+
 /** The columns a string takes up once its colour codes are discounted. */
 export function visLen(s) {
   const text = bare(s);
+  if (SIMPLE.test(text)) return text.length;
   let cells = 0;
-  for (let i = 0; i < text.length;) {
-    const cp = text.codePointAt(i);
-    const ch = String.fromCodePoint(cp);
-    i += ch.length;
-    cells += charWidth(cp);
-  }
+  for (const g of graphemes(text)) cells += clusterWidth(g);
   return cells;
 }
 
-/** The first `width` visible characters, with escape sequences left intact. */
+/** The string as [piece, columns] pairs; a colour code is [code, -1]. */
+function* pieces(s) {
+  const sgr = /\x1b\[[0-9;]*m/g;
+  let last = 0;
+  let m;
+  while ((m = sgr.exec(s))) {
+    yield* plainPieces(s.slice(last, m.index));
+    yield [m[0], -1];
+    last = m.index + m[0].length;
+  }
+  yield* plainPieces(s.slice(last));
+}
+
+function* plainPieces(t) {
+  for (const g of graphemes(t)) yield [g, clusterWidth(g)];
+}
+
+/** The first `width` visible columns, with escape sequences left intact. */
 export function sliceVis(s, width) {
   let out = '';
   let seen = 0;
-  for (let i = 0; i < s.length; i++) {
-    if (s[i] === '\x1b') {
-      const m = /^\x1b\[[0-9;]*m/.exec(s.slice(i));
-      if (m) { out += m[0]; i += m[0].length - 1; continue; }
-    }
+  for (const [piece, w] of pieces(s)) {
+    if (w < 0) { out += piece; continue; }
     // A wide character that would straddle the edge is left off entirely:
     // half of one is a replacement glyph in most terminals and a torn border
     // in the rest.
-    const cp = s.codePointAt(i);
-    const ch = String.fromCodePoint(cp);
-    const w = charWidth(cp);
     if (seen + w > width) break;
-    out += ch;
-    i += ch.length - 1;
+    out += piece;
     seen += w;
   }
   return out;
@@ -277,17 +356,18 @@ export function sliceVis(s, width) {
  * passes through here, so this is the one place it needs doing.
  */
 export function padVis(raw, width) {
-  const s = String(raw).replace(/️/g, '');
+  const s = String(raw).replace(/\ufe0f/g, '');
   const len = visLen(s);
   if (len === width) return s;
   if (len < width) return s + ' '.repeat(width - len);
   return `${sliceVis(s, width)}\x1b[0m`;
 }
 
+/** At most `max` columns of text, ending in … when it was cut. */
 export function clip(text, max) {
   const s = String(text ?? '');
   if (max <= 1) return '';
-  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+  return visLen(s) > max ? `${sliceVis(s, max - 1)}…` : s;
 }
 
 /**
@@ -321,22 +401,20 @@ export function wrapAnsi(text, width) {
     lastSpace = -1;
   };
 
-  for (let i = 0; i < text.length; i++) {
-    if (text[i] === '\x1b') {
-      const m = /^\x1b\[[0-9;]*m/.exec(text.slice(i));
-      if (m) {
-        line += m[0];
-        open = m[0] === '\x1b[0m' ? '' : open + m[0];
-        i += m[0].length - 1;
-        continue;
-      }
+  for (const [piece, w] of pieces(text)) {
+    if (w < 0) {
+      line += piece;
+      open = piece === '\x1b[0m' ? '' : open + piece;
+      continue;
     }
-    if (text[i] === ' ') { lastSpace = line.length; lastSpaceSeen = seen; }
-    const cp = text.codePointAt(i);
-    const ch = String.fromCodePoint(cp);
-    line += ch;
-    i += ch.length - 1;
-    seen += charWidth(cp);
+    if (piece === ' ') { lastSpace = line.length; lastSpaceSeen = seen; }
+    // A wide character that would not fit starts the next row rather than hanging off this one.
+    if (seen + w > width && seen > 0) {
+      if (lastSpace > 0 && lastSpaceSeen > width * 0.4) flush(lastSpace);
+      else flush();
+    }
+    line += piece;
+    seen += w;
     if (seen >= width) {
       // Break at a word boundary unless that would leave a stub behind.
       if (lastSpace > 0 && lastSpaceSeen > width * 0.4) flush(lastSpace);
@@ -492,7 +570,7 @@ export function planRows(items) {
   list.forEach((item, i) => {
     const text = clip(String(item?.text ?? '').trim(), 64);
     if (item?.done) rows.push(`  ${theme.ok('✓')} ${dim(text)}`);
-    else if (i === current) rows.push(`  ${blue('▸')} ${chalk.white(text)}`);
+    else if (i === current) rows.push(`  ${blue('▸')} ${bright(text)}`);
     else rows.push(`  ${dim('○')} ${dim(text)}`);
   });
   return rows;
@@ -505,7 +583,7 @@ export function planLine(items) {
   const done = list.filter((i) => i?.done).length;
   const current = list.findIndex((i) => !i?.done);
   const now = current === -1 ? 'done' : clip(String(list[current]?.text ?? '').trim(), 40);
-  return `  ${sky(`plan ${done}/${list.length}`)}  ${chalk.white(now)}`;
+  return `  ${sky(`plan ${done}/${list.length}`)}  ${bright(now)}`;
 }
 
 /**
@@ -629,7 +707,7 @@ export function runLine({ label, count = 1, targets = [], added = 0, removed = 0
   // screen — it opens the app at two widths, screenshots both and has them
   // reviewed, and said nothing about any of it.
   const counts = added || removed
-    ? ` ${chalk.hex('#3fb950')(`+${added}`)} ${chalk.hex('#f2939c')(`-${removed}`)}`
+    ? ` ${chalk.hex('#3fb950')(`+${added}`)} ${chalk.hex(LIGHT ? '#b91c1c' : '#f2939c')(`-${removed}`)}`
     : (stat ? `  ${sky(stat)}` : '');
   if (count <= 1) return `${paintStep(label)}${counts}`;
 
@@ -756,7 +834,7 @@ export function withoutRestatement(text, prompt = '') {
   while (start < rows.length) {
     const line = rows[start].trim();
     if (!line) { start++; continue; }
-    if (!RESTATED.test(line) && !echoesPrompt(line, prompt)) break;
+    if (!restates(line) && !echoesPrompt(line, prompt)) break;
     start++;
   }
 
@@ -764,33 +842,31 @@ export function withoutRestatement(text, prompt = '') {
 }
 
 /**
- * The closing message, cut to what a terminal can take.
- *
- * A model that finishes a build by walking back through the request — every
- * feature ticked off, every file listed — leaves that as the last thing on
- * screen, and the whole session then reads like a status report. Eight lines
- * is the whole of it: what it is, and how to try it.
- *
- * What goes: an opening that reads the request back, and the middle of a list
- * too long to be worth reading. What stays: the first lines, the line that
- * admits something is unfinished, and the line naming a file or a command —
- * the two the user actually acts on, and both of them live at the end.
+ * The closing message is read once, at the end, by someone who watched the
+ * whole build happen. What goes: an opening that reads the request back, stock
+ * sentences that say nothing about this app, and (in tidyReply) long pasted
+ * code. What stays is every word of the rest: a cap by lines or characters
+ * dropped 4 of 7 review findings, and a reply that is cut is not a reply.
+ */
+export const RESTATED = /^(?:(?:sure|ok|okay|got it|understood|alright|right)\b[\s,!.—-]*)?(?:you(?:'ve| have)? (?:asked|want|wanted|requested|said|would like)\b|the (?:request|task|ask)\b|as (?:you )?requested\b|here(?:'s| is) what (?:you asked|i)\b|i(?:'ll| will|'m going to| am going to) (?:build|create|make|add|write|implement)\b|let(?:'s| us) (?:build|create|make|add|write|implement)\b|to (?:summarise|summarize|recap)\b|(?:request|task|summary|recap|overview)\s*:)/i;
+const CAVEAT = /\b(?:however|fail(?:s|ed|ing|ure)?|still|errors?|broken|bugs?|problems?|issues?|unable|won't|wrong|warning|failed|couldn't|could not|cannot|can't|didn't|did not|isn't|is not|doesn't|does not|not (?:yet|wired|working|done|implemented)|missing|unfinished|except)\b/i;
+const ACTIONABLE = /\b(?:open|run|serve|visit|try|start|npm|npx|node|pnpm|yarn)\b|https?:\/\/|\.(?:html?|css|jsx?|tsx?|md|json|py|rs|go)\b/i;
+
+/**
+ * Words that say nothing about this app, because they are said about every
+ * app: "a sleek, modern and intuitive interface for a seamless experience".
  */
 /**
- * The closing message is read once, at the end, by someone who watched the
- * whole build happen. What was made, where to see it, what is in it — that is
- * three lines and a spare. Eight was room to re-narrate the build, and that is
- * exactly what it filled with: the request read back, every feature ticked
- * off, every file listed, none of it news to the person who just watched it
- * scroll past.
+ * Does this line only read the request back? It has to match the pattern AND be
+ * one short sentence with nothing to act on: "You asked for a tasks app." goes,
+ * but "I'll add that the tests still fail on Windows." is news, and stays.
  */
-export const ANSWER_LINES = 5;
-const ANSWER_ROOM = 600;   // eight wrapped lines of prose, for a reply with no line breaks in it
-
-export const RESTATED = /^(?:(?:sure|ok|okay|got it|understood|alright|right)\b[\s,!.—-]*)?(?:you(?:'ve| have)? (?:asked|want|wanted|requested|said|would like|need)\b|the (?:request|task|ask)\b|as (?:you )?requested\b|here(?:'s| is) what (?:you asked|i)\b|i(?:'ll| will|'m going to| am going to) (?:build|create|make|add|write|implement)\b|let(?:'s| us) (?:build|create|make|add|write|implement)\b|to (?:summarise|summarize|recap)\b|(?:request|task|summary|recap|overview)\s*:)/i;
-const CAVEAT = /\b(?:however|failed|couldn't|could not|cannot|can't|didn't|did not|isn't|is not|doesn't|does not|not (?:yet|wired|working|done|implemented)|missing|unfinished|except)\b/i;
-const ACTIONABLE = /\b(?:open|run|serve|visit|try|start|npm|npx|node|pnpm|yarn)\b|https?:\/\/|\.(?:html?|css|jsx?|tsx?|md|json|py|rs|go)\b/i;
-const BULLET = /^\s*(?:[-*•>]|\d+[.)]|[✓✔✅☑])\s+/;
+export function restates(line) {
+  const s = String(line ?? '').trim();
+  if (!RESTATED.test(s) || ACTIONABLE.test(s) || CAVEAT.test(s)) return false;
+  const rest = s.replace(/^(?:sure|ok|okay|got it|understood|alright|right)\b[\s,!.—-]*/i, '');
+  return rest.split(/\s+/).length <= 14 && !/[.!?]\s+\S/.test(rest);
+}
 
 /**
  * Words that say nothing about this app, because they are said about every
@@ -814,59 +890,11 @@ export function withoutStock(text) {
   return out.join('\n').trim() || lines.join('\n').trim();
 }
 
-export function trimAnswer(text, max = ANSWER_LINES) {
-  const all = withoutStock(text).split('\n');
-
+export function trimAnswer(text) {
+  const rows = withoutStock(text).split('\n');
   let start = 0;
-  while (start < all.length && (!all[start].trim() || RESTATED.test(all[start].trim()))) start++;
-  const rows = all.slice(start);
-
-  const body = rows.map((row, i) => ({ row, i })).filter((r) => r.row.trim());
-  if (!body.length) return '';
-
-  let kept;
-  if (body.length <= max) {
-    kept = body.map((r) => r.i);
-  } else {
-    // Searched from the end: the caveat and the how-to-try-it line are the
-    // last things written, and they are the two worth pulling out of the part
-    // being dropped.
-    const tail = body.slice(Math.max(1, max - 2));
-    const pick = (re) => [...tail].reverse().find((r) => re.test(r.row))?.i;
-    const rescued = [...new Set([pick(CAVEAT), pick(ACTIONABLE)])].filter((i) => i !== undefined);
-    const head = body.slice(0, max - rescued.length).map((r) => r.i);
-    kept = [...new Set([...head, ...rescued])].sort((a, b) => a - b);
-  }
-
-  const out = [];
-  let previous = -1;
-  for (const i of kept) {
-    if (previous >= 0 && i > previous + 1) out.push('');   // a gap in the middle is a paragraph break
-    // A line lifted out of a list is no longer in one.
-    out.push(previous >= 0 && i > previous + 1 ? rows[i].replace(BULLET, '') : rows[i]);
-    previous = i;
-  }
-
-  return withinRoom(out.join('\n').replace(/\n{3,}/g, '\n\n').trim());
-}
-
-/**
- * One long paragraph is one line and fills the screen anyway. Whole sentences
- * only: a reply cut mid-clause reads as a crash rather than as an ending.
- */
-function withinRoom(text, room = ANSWER_ROOM) {
-  if (text.length <= room) return text;
-
-  const parts = text.split(/(?<=[.!?])(\s+)/);
-  let out = '';
-  let sentences = 0;
-  for (let i = 0; i < parts.length; i += 2) {
-    const next = out + parts[i] + (parts[i + 1] ?? '');
-    if (sentences >= 2 && next.trimEnd().length > room) break;
-    out = next;
-    sentences++;
-  }
-  return (out.trim() || text.slice(0, room)).trim();
+  while (start < rows.length && (!rows[start].trim() || restates(rows[start].trim()))) start++;
+  return rows.slice(start).join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 // ---------------------------------------------------------------------------
@@ -916,6 +944,9 @@ const NAMED = {
   lavender: '#c4b5fd', peach: '#fdba74', crimson: '#dc143c', turquoise: '#40e0d0',
 };
 
+/** Any colour name, for a pattern. */
+export const COLOUR_WORD = `(?:${Object.keys(NAMED).join('|')})`;
+
 /** '#abc', '#aabbcc', 'rgb(1,2,3)' or a colour name, as '#rrggbb' - or null. */
 export function normaliseColour(value) {
   const v = String(value ?? '').trim().toLowerCase();
@@ -947,7 +978,8 @@ export let look = { ...DEFAULT_LOOK };
 export function applyLook(wanted = {}) {
   const accent = normaliseColour(wanted.accent) ?? DEFAULT_LOOK.accent;
   const own = accent !== DEFAULT_LOOK.accent;
-  const light = normaliseColour(wanted.light) ?? (own ? mixHex(accent, '#ffffff', 0.45) : DEFAULT_LOOK.light);
+  // On a light terminal the second step is darker, not paler: pale blue on white cannot be read.
+  const light = normaliseColour(wanted.light) ?? (LIGHT ? mixHex(accent, '#000000', own ? 0.2 : 0.15) : own ? mixHex(accent, '#ffffff', 0.45) : DEFAULT_LOOK.light);
   const deepHex = normaliseColour(wanted.deep) ?? (own ? mixHex(accent, '#000000', 0.25) : DEFAULT_LOOK.deep);
   const spinner = SPINNERS[wanted.spinner] ? wanted.spinner : DEFAULT_LOOK.spinner;
 
@@ -989,3 +1021,20 @@ export function setLook(changes = {}, { reset = false } = {}) {
   chosen = merged;
   return applyLook(merged);
 }
+
+
+/**
+ * Switch between dark and light terminal colours while running. The full
+ * screen calls this when the terminal answers its background-colour question.
+ */
+export function setLightMode(on) {
+  if (on === LIGHT) return;
+  LIGHT = on;
+  bright = on ? chalk.reset : chalk.white;
+  theme.text = bright;
+  ADDED = on ? chalk.bgHex('#d3f2dc').hex('#14532d') : chalk.bgHex('#0e2a1a').hex('#7ee2a8');
+  REMOVED = on ? chalk.bgHex('#fbd9dd').hex('#7f1d1d') : chalk.bgHex('#331319').hex('#f2939c');
+  applyLook(chosen);
+}
+
+if (LIGHT) applyLook(chosen);

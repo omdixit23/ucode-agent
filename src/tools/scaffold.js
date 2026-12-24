@@ -15,6 +15,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ToolFailure } from '../core/failure.js';
+import { wrongPrefix } from '../core/relink.js';
 import { resolveIn, guard, result, askedForPlainHtml, namedPage, writeTracked } from './shared.js';
 import { batchWrite } from './files.js';
 import { packageJsonWritten, installIn } from './shell.js';
@@ -226,7 +227,7 @@ async function unprefixOwnFolder(appDir, written) {
 
     let hits = 0;
     const next = text.replace(ASSET_REF, (all, attr, quote, value) => {
-      if (!value.startsWith(prefix)) return all;
+      if (!wrongPrefix(abs, value, prefix)) return all;
       hits++;
       return `${attr}=${quote}${value.slice(prefix.length)}${quote}`;
     });
@@ -308,6 +309,20 @@ async function keepDesignTokens(appDir, template, written, starterCss) {
 
   await fs.writeFile(abs, `${block[0]}\n\n${now}`, 'utf8');
   return rel;
+}
+
+/**
+ * A page that came with its own styles or script leaves the starter's lying
+ * beside it: someone who edits styles.css then sees nothing change. The ones
+ * the page does not name go, and so does the guide that describes them.
+ */
+async function dropUnlinked(appDir, written) {
+  const page = path.join(appDir, 'index.html');
+  if (!written.has(page)) return [];
+  const all = (await Promise.all([...written].map((f) => fs.readFile(f, 'utf8').catch(() => '')))).join('\n');
+  const unused = ['styles.css', 'app.js'].filter((f) => !written.has(path.join(appDir, f)) && !all.includes(f));
+  for (const f of unused.length ? [...unused, 'TEMPLATE.md'] : []) await fs.rm(path.join(appDir, f), { force: true });
+  return unused;
 }
 
 export async function applyDesign(appDir, design) {
@@ -476,7 +491,8 @@ export async function createApp({ folder, name, description, template = 'plain-h
   // Next.js serves static files from public/; a plain page has no such place
   // and an empty folder in a three-file app is clutter.
   if (!adopt && template !== 'plain-html') await fs.mkdir(path.join(target.abs, 'public'), { recursive: true });
-  const look = await applyDesign(target.abs, design);
+  // A folder that was already there keeps its own presets and styles: only a fresh starter is re-tinted.
+  const look = adopt ? null : await applyDesign(target.abs, design);
 
   // Read before the app's own files land on top of it, so the tokens can be
   // put back if the replacement arrives without any.
@@ -505,7 +521,7 @@ export async function createApp({ folder, name, description, template = 'plain-h
     }
   }
 
-  const guide = await fs.readFile(path.join(target.abs, 'TEMPLATE.md'), 'utf8').catch(() => '');
+  let guide = await fs.readFile(path.join(target.abs, 'TEMPLATE.md'), 'utf8').catch(() => '');
 
   // The app's own files, written in this same call. Two round trips become
   // one, and round trips are nearly all of the time a build takes.
@@ -517,6 +533,8 @@ export async function createApp({ folder, name, description, template = 'plain-h
   const written = new Set(mine.map((f) => resolveIn(f.path, 'create_app', 'files').abs));
   const keptTokens = await keepDesignTokens(target.abs, template, written, starterCss);
   const relinked = await unprefixOwnFolder(target.abs, written);
+  const unused = !adopt && template === 'plain-html' ? await dropUnlinked(target.abs, written) : [];
+  if (unused.length) guide = '';
 
   // The starter's own files, in full, so there is never a reason to read them
   // back — and only the ones this call did not already write over. A read is

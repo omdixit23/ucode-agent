@@ -15,10 +15,13 @@
 
 import { promises as fs } from 'node:fs';
 import fsSync from 'node:fs';
+import { createHash } from 'node:crypto';
+import os from 'node:os';
 import path from 'node:path';
 import { ToolFailure } from '../core/failure.js';
 import { ask } from '../core/provider.js';
 import { getRoot, result } from './shared.js';
+import { runningServers } from './shell.js';
 
 const WIDTHS = [
   { name: 'phone', width: 375, height: 812 },
@@ -95,6 +98,16 @@ export async function closeBrowser() {
   if (!browserPromise) return;
   try { await (await browserPromise).close(); } catch { /* already gone */ }
   browserPromise = null;
+}
+
+/**
+ * Parts the app hid that are on screen all the same: `display: flex` in the CSS
+ * beats the hidden attribute, so "Nothing here yet" stays under a full list.
+ */
+function hiddenButShown() {
+  return [...document.querySelectorAll('[hidden]:not([hidden="until-found"])')]
+    .filter((el) => el.getClientRects().length && (el.innerText || '').trim()).slice(0, 3)
+    .map((el) => `${el.id ? `#${el.id}` : el.classList[0] ? `.${el.classList[0]}` : el.tagName.toLowerCase()} ("${el.innerText.trim().replace(/\s+/g, ' ').slice(0, 40)}")`);
 }
 
 /** Layout and accessibility checks run inside the page. */
@@ -203,10 +216,51 @@ export function forgetReviews() {
 
 
 /**
- * Text typed into the app while checking it. Distinctive enough to recognise
+ * Apps ucode built in this session are used while they are checked: text is
+ * typed, buttons are pressed. Anyone else's app is only looked at, so the
+ * check can never change, or leave data in, a project that is not ucode's.
+ * The agent registers the folders it made; a server is "own" when it runs
+ * from one of them.
+ */
+const ownDirs = new Set();
+export function markOwnApp(dir) { ownDirs.add(path.resolve(String(dir))); }
+export function forgetOwnApps() { ownDirs.clear(); }
+
+function isOwnUrl(url) {
+  let origin;
+  try { origin = new URL(url).origin; } catch { return false; }
+  return runningServers().some((s) => {
+    try { if (new URL(s.url).origin !== origin || !s.cwd) return false; } catch { return false; }
+    const d = path.resolve(s.cwd);
+    return [...ownDirs].some((a) => d === a || d.startsWith(a + path.sep));
+  });
+}
+
+/**
+ * Controls that delete, pay, send, publish or sign out. The check never
+ * presses one, even in an app ucode built: it is a test of "does it work",
+ * not a licence to wipe the list it is looking at or send a real message.
+ */
+const NEVER_PRESS = /\b(?:delete|remove|clear|reset|erase|destroy|trash|discard|wipe|purge|pay|buy|purchase|checkout|order|subscribe|unsubscribe|donate|tip|publish|deploy|send|share|transfer|withdraw|sign\s*out|log\s*out|logout|signout|cancel\s+(?:account|subscription|plan))\b/i;
+
+/** What a control says about itself, in every place it can say it. */
+const labelOf = (el) => el.evaluate((e) => [e.innerText, e.value, e.getAttribute('aria-label'), e.title, e.id, e.name, e.getAttribute('data-testid')]
+  .filter((x) => typeof x === 'string' && x).join(' ')).catch(() => '');
+
+/** Would pressing Enter in this field submit a form whose button deletes, pays or sends? */
+async function formIsRisky(field) {
+  const labels = await field.evaluate((e) => (e.form ? [...e.form.querySelectorAll('button, input[type="submit"]')]
+    .map((b) => [b.innerText, b.value, b.getAttribute('aria-label'), b.title, b.id, b.name].filter(Boolean).join(' ')).join(' | ') : '')).catch(() => '');
+  return NEVER_PRESS.test(labels);
+}
+
+/** Text typed into the app while checking it. Distinctive enough to recognise
  * in a screenshot, and obviously not something a user wrote.
  */
 const PROBE_TEXT = 'ucode check';
+
+/** What a page's own fetch says when the request was stopped. */
+const NET_FAIL = /failed to fetch|networkerror|load failed|network request failed|err_failed|aborted/i;
 
 /** Did anything at all happen on the page? */
 // The markup itself, not its length: a timer going 25:00 -> 24:59, a counter
@@ -333,7 +387,7 @@ async function tryAdd(page) {
       const b = buttons.nth(i);
       const label = ((await b.innerText().catch(() => '')) || (await b.getAttribute('value').catch(() => '')) ||
         (await b.getAttribute('aria-label').catch(() => '')) || '').trim().replace(/\s+/g, ' ');
-      if (words.test(label) && (await b.isVisible().catch(() => false))) return { b, label: label.slice(0, 24) };
+      if (words.test(label) && !NEVER_PRESS.test(await labelOf(b)) && (await b.isVisible().catch(() => false))) return { b, label: label.slice(0, 24) };
     }
     return null;
   };
@@ -355,6 +409,7 @@ async function tryAdd(page) {
     // counter), so this is not a list app, and the normal check judges it.
     if (!field) return { tried, added: false, listApp: false };
   }
+  if (await formIsRisky(field.el)) return tried.length ? { tried, added: false, listApp: false } : null;
   const ok = await field.el.fill(PROBE_TEXT, { timeout: 2_000 }).then(() => true).catch(() => false);
   if (!ok) return tried.length ? { tried, added: false, listApp } : null;
   await fillTheRest(page, field.el);
@@ -395,7 +450,7 @@ async function useTheApp(page) {
   // A field and the Enter key: the core loop of most one-page apps.
   const field = page.locator('input[type="text"], input[type="search"], input:not([type]), textarea').first();
   if (await field.count().catch(() => 0)) {
-    const ok = await field.fill(PROBE_TEXT, { timeout: 2_000 }).then(() => true).catch(() => false);
+    const ok = (await formIsRisky(field)) ? false : await field.fill(PROBE_TEXT, { timeout: 2_000 }).then(() => true).catch(() => false);
     if (ok) {
       await field.press('Enter', { timeout: 2_000 }).catch(() => {});
       await page.waitForTimeout(300);
@@ -422,6 +477,7 @@ async function useTheApp(page) {
     for (let i = 0; i < count; i++) {
       const button = group.nth(i);
       const label = (await button.innerText().catch(() => '') || '').trim().replace(/\s+/g, ' ').slice(0, 24);
+      if (NEVER_PRESS.test(await labelOf(button))) continue;
       if (pressed.has(label || `#${i}`)) continue;
       pressed.add(label || `#${i}`);
 
@@ -483,8 +539,10 @@ export async function withStaticServer(dir, fn) {
 
   const server = http.createServer((req, res) => {
     const rel = (req.url === '/' ? home : req.url).split('?')[0];
-    const file = path.join(root, decodeURIComponent(rel));
-    if (!file.startsWith(root)) { res.writeHead(403); res.end(); return; }
+    let file;
+    try { file = path.join(root, decodeURIComponent(rel)); } catch { res.writeHead(400); res.end(); return; }
+    // The separator matters: /app-secrets is not inside /app.
+    if (file !== root && !file.startsWith(root + path.sep)) { res.writeHead(403); res.end(); return; }
     fsSync.readFile(file, (err, buf) => {
       if (err) { res.writeHead(404); res.end('not found'); return; }
       res.writeHead(200, { 'content-type': types[path.extname(file).toLowerCase()] ?? 'text/plain' });
@@ -500,7 +558,7 @@ export async function withStaticServer(dir, fn) {
   }
 }
 
-export async function lookAtApp({ url, paths = ['/'], review: withReview = true }) {
+export async function lookAtApp({ url, paths = ['/'], review: withReview = true }, { own: ownApp } = {}) {
   const base = String(url ?? '').trim().replace(/\/+$/, '');
   if (!LOCAL.test(`${base}/`)) {
     throw new ToolFailure({
@@ -515,7 +573,11 @@ export async function lookAtApp({ url, paths = ['/'], review: withReview = true 
     .map((p) => `/${String(p).trim().replace(/^\/+/, '')}`)
     .slice(0, 4);
 
-  const shotsDir = path.join(getRoot(), '.ucode', 'screenshots');
+  // Pressed and typed into only when ucode made this app this session (the
+  // second argument is the agent's, never the model's); anyone else's is looked at.
+  const own = ownApp === true || isOwnUrl(base);
+  // Screenshots go to the temp folder, not into the user's project.
+  const shotsDir = path.join(os.tmpdir(), 'ucode-screenshots', createHash('sha1').update(getRoot()).digest('hex').slice(0, 10));
   await fs.mkdir(shotsDir, { recursive: true });
 
   const b = await browser();
@@ -525,6 +587,15 @@ export async function lookAtApp({ url, paths = ['/'], review: withReview = true 
   const checks = await Promise.all(pages.flatMap((pagePath) => WIDTHS.map(async (size) => {
     let shot = null;
     const context = await b.newContext({ viewport: { width: size.width, height: size.height }, deviceScaleFactor: 1 });
+    // Nothing is sent to a server that is not on this machine: a form submitted
+    // while checking must not create an order, a post or a user somewhere real.
+    const blocked = new WeakSet();
+    const blockedUrls = new Set();
+    await context.route('**/*', (route) => {
+      const req = route.request();
+      if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method()) && !LOCAL.test(`${req.url()}/`)) { blocked.add(req); blockedUrls.add(req.url()); return route.abort(); }
+      return route.continue();
+    }).catch(() => {});
     const page = await context.newPage();
     const errors = [];
     const failed = [];
@@ -532,11 +603,14 @@ export async function lookAtApp({ url, paths = ['/'], review: withReview = true 
       // The browser asks for /favicon.ico on its own. A page without one is
       // not broken, and counting that 404 sent every plain-html build round
       // a fix loop it did not need.
-      if (/\/favicon\.ico$/i.test(m.location()?.url ?? '')) return;
-      if (m.type() === 'error' && !/devtools|download the react/i.test(m.text())) errors.push(m.text().slice(0, 200));
+      if (/\/favicon\.ico$/i.test(m.location()?.url ?? '') || blockedUrls.has(m.location()?.url)) return;
+      if (m.type() === 'error' && !/devtools|download the react/i.test(m.text()) && !stopped(m.text())) errors.push(m.text().slice(0, 200));
     });
-    page.on('pageerror', (e) => errors.push(`uncaught: ${String(e.message).slice(0, 200)}`));
-    page.on('requestfailed', (r) => failed.push(`${r.method()} ${r.url().slice(0, 100)} — ${r.failure()?.errorText ?? 'failed'}`));
+    // A request we stopped (see above) makes the page's own fetch fail; that is
+    // our doing, not a fault in the page.
+    const stopped = (text) => blockedUrls.size > 0 && NET_FAIL.test(text);
+    page.on('pageerror', (e) => { if (!stopped(String(e.message))) errors.push(`uncaught: ${String(e.message).slice(0, 200)}`); });
+    page.on('requestfailed', (r) => blocked.has(r) || failed.push(`${r.method()} ${r.url().slice(0, 100)} — ${r.failure()?.errorText ?? 'failed'}`));
     page.on('response', (r) => { if (r.status() >= 400) failed.push(`${r.status()} ${r.url().slice(0, 100)}`); });
 
     const target = `${base}${pagePath}`;
@@ -574,8 +648,14 @@ export async function lookAtApp({ url, paths = ['/'], review: withReview = true 
 
         // Once per look, not once per width: pressing the same button four
         // times says nothing the first press did not, and costs four seconds.
-        if (size.name === 'desktop' && pagePath === pages[0]) {
+        if (own && size.name === 'desktop' && pagePath === pages[0]) {
+          facts.stillShown = await page.evaluate(hiddenButShown).catch(() => []);
           used = await useTheApp(page).catch(() => null);
+          // Asked again with something in the app: that is when an empty state should have gone.
+          facts.stillShown.push(...await page.evaluate(hiddenButShown).catch(() => []));
+          // The page wanted to send data to another site and we did not let it:
+          // a result that needed that to work says nothing about the page.
+          if (used && !used.worked && blockedUrls.size) used = { skipped: true, hosts: [...new Set([...blockedUrls].map((u) => { try { return new URL(u).host; } catch { return u; } }))].slice(0, 2) };
         }
       }
     } catch (err) {
@@ -584,7 +664,7 @@ export async function lookAtApp({ url, paths = ['/'], review: withReview = true 
       await context.close().catch(() => {});
     }
 
-    const rel = loadError ? null : path.relative(getRoot(), file).split(path.sep).join('/');
+    const rel = loadError ? null : file;
     return { pagePath, size, facts, errors, failed, loadError, shot, used, rel };
   })));
 
@@ -630,6 +710,12 @@ export async function lookAtApp({ url, paths = ['/'], review: withReview = true 
     for (const s of loaded) if (s.shot) toReview.push(s.shot);
 
     if (facts.empty) { lines.push('- The page rendered no visible text at all.'); problems++; }
+    const stillShown = uniq(facts.stillShown ?? []);
+    if (stillShown.length) {
+      lines.push(`- Hidden by the code but still on screen: ${stillShown.join(', ')}. A display rule in the CSS beats the hidden attribute; add [hidden] { display: none !important; }`);
+      problems++;
+      broken = true;
+    }
     if (facts.broken?.length) { lines.push(`- Broken images: ${facts.broken.join(', ')}`); problems++; }
     if (facts.unnamed?.length) { lines.push(`- Buttons or links with no accessible name: ${facts.unnamed.join(', ')}`); problems++; }
     if (facts.inputsNoLabel) { lines.push(`- ${facts.inputsNoLabel} form field(s) without a label.`); problems++; }
@@ -656,7 +742,9 @@ export async function lookAtApp({ url, paths = ['/'], review: withReview = true 
       if (f.smallText) lines.push(`- ${at}: ${f.smallText} text element(s) under 12px.`);
     }
 
-    if (used?.addFailed) {
+    if (used?.skipped) {
+      lines.push(`- Not checked: pressing buttons here sends data to ${used.hosts.join(', ')}, another site, and ucode never sends test data to a real service. Try it yourself.`);
+    } else if (used?.addFailed) {
       lines.push(
         `- ADDING DOES NOT WORK. I ${used.tried.join(', then ')} — and "${PROBE_TEXT}" never`,
         '  appeared on the page. Adding an item is the whole app. Wire the add input and its',
@@ -691,7 +779,7 @@ export async function lookAtApp({ url, paths = ['/'], review: withReview = true 
 
     // A dead core loop counts as broken: a screenshot of an app that does not
     // work is not worth a paragraph on its typography.
-    if (errors.length || facts.empty || (used && !used.worked)) broken = true;
+    if (errors.length || facts.empty || (used && !used.skipped && !used.worked)) broken = true;
     sections.push(lines.join('\n'));
   }
 
@@ -713,6 +801,7 @@ export async function lookAtApp({ url, paths = ['/'], review: withReview = true 
 
   const body = [
     ...sections,
+    own ? '' : 'Only looked at: this app was not made by ucode here, so nothing was typed or pressed in it.',
     critique ? `## Visual review\n${critique}` : '',
     '',
     problems
@@ -726,7 +815,7 @@ export async function lookAtApp({ url, paths = ['/'], review: withReview = true 
   return result(
     body,
     problems
-      ? `${problems} problem${problems === 1 ? '' : 's'} found · screenshots in .ucode/screenshots`
-      : 'no errors · screenshots in .ucode/screenshots'
+      ? `${problems} problem${problems === 1 ? '' : 's'} found`
+      : 'no errors'
   );
 }

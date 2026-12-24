@@ -342,8 +342,10 @@ export async function replySuite({ test, section, ok, eq }) {
 
   const rows = (text) => text.split('\n').filter((row) => row.trim()).length;
 
-  await test('a closing status report is cut to five lines', () => {
-    ok(rows(trimAnswer(report)) <= 5, trimAnswer(report));
+  // Deliberately changed: the answer used to be cut to 5 lines and 4 of 7
+  // review findings were shown. Every word stays now.
+  await test('a closing report keeps every line of it', () => {
+    ok(rows(trimAnswer(report)) >= 15, trimAnswer(report));
   });
 
   await test('the line saying how to try it survives the cut', () => {
@@ -365,10 +367,9 @@ export async function replySuite({ test, section, ok, eq }) {
     eq(trimAnswer(short), short);
   });
 
-  await test('one long paragraph is cut at a sentence, never mid-word', () => {
-    const out = trimAnswer('Tide is a tasks app. '.repeat(60));
-    ok(out.length <= 620, `${out.length} characters`);
-    ok(out.endsWith('.'), out.slice(-40));
+  await test('one long paragraph is kept whole', () => {
+    const long = 'Tide is a tasks app. '.repeat(60).trim();
+    eq(trimAnswer(long), long);
   });
 
   await test('only the closing message is cut — mid-turn prose is not', async () => {
@@ -412,7 +413,7 @@ export async function replySuite({ test, section, ok, eq }) {
 
   await test('prose beside a tool call never reaches assistant()', async () => {
     const fsp = await import('node:fs/promises');
-    const src = await fsp.readFile('src/core/loop.js', 'utf8');
+    const src = (await import('../env.js')).agentSource();
     ok(src.includes('narrating) this.ui.narrate(asNarrationLine(reply.text))'),
       'narration is condensed rather than gated on being short already');
   });

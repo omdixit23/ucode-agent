@@ -64,10 +64,50 @@ export function newSession(cwd = process.cwd()) {
   };
 }
 
+/**
+ * Give every tool call its answer, right after the message that asked.
+ *
+ * A session saved in the middle of a turn (a closed terminal, a crash, a kill)
+ * holds a call whose result never arrived, and every provider refuses a
+ * conversation like that. A missing result is made up as "this did not run";
+ * a result with no call above it is dropped. Changes the list in place and
+ * returns how many results it had to make up or drop.
+ */
+export function repairCalls(messages, said = 'ucode closed before this finished, so it may or may not have happened. Check the files before doing it again.') {
+  let fixed = 0;
+  let moved = false;
+  const out = [];
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    if (m?.role === 'tool') { fixed++; continue; } // one with no call above it
+    out.push(m);
+    if (m?.role !== 'assistant' || !m.toolCalls?.length) continue;
+    // The answers may come after other messages (a loaded skill is pushed before the results): look
+    // up to the next assistant message, keep the real results, and put the others behind them.
+    const answers = new Map();
+    const between = [];
+    while (i + 1 < messages.length && messages[i + 1]?.role !== 'assistant') {
+      const next = messages[++i];
+      if (next?.role !== 'tool') between.push(next);
+      else { if (between.length) moved = true; answers.set(next.toolCallId, next); }
+    }
+    for (const call of m.toolCalls) {
+      const got = answers.get(call.id);
+      if (got) { out.push(got); answers.delete(call.id); continue; }
+      fixed++;
+      out.push({ role: 'tool', toolCallId: call.id, name: call.name, content: said });
+    }
+    fixed += answers.size; // answers to calls that were never made
+    out.push(...between);
+  }
+  if (fixed || moved) messages.splice(0, messages.length, ...out);
+  return fixed;
+}
+
 async function ensureDir(home) {
   const dir = sessionsDir(home);
   try {
-    await fs.mkdir(dir, { recursive: true });
+    await fs.mkdir(dir, { recursive: true, mode: 0o700 });
   } catch (err) {
     throw new Failure({
       kind: 'sessions_unwritable',
@@ -105,7 +145,8 @@ export async function save(session, { home = HOME } = {}) {
     // roughly half of what got written each time — for a file read by programs,
     // not by people. `node -e "console.log(require('./x.json').messages)"` or
     // /resume reads it either way.
-    await fs.writeFile(temp, JSON.stringify(session), 'utf8');
+    // Owner only: a conversation holds file contents, and sometimes secrets.
+    await fs.writeFile(temp, JSON.stringify(session), { encoding: 'utf8', mode: 0o600 });
     await fs.rename(temp, target);
   } catch (err) {
     await fs.rm(temp, { force: true }).catch(() => {});
@@ -169,6 +210,12 @@ export async function load(id, { home = HOME } = {}) {
       fix: `Start fresh with /new. The file is at ${file} if you want to look at it.`,
     });
   }
+
+  // A save cut off in the middle of a turn leaves calls with no result; repair
+  // them here so whichever provider is used next accepts the conversation.
+  repairCalls(parsed.messages);
+  if (Array.isArray(parsed.working)) repairCalls(parsed.working);
+  else delete parsed.working;
 
   // Fill in whatever an older or hand-edited file happens to be missing.
   return {

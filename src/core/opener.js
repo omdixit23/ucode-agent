@@ -14,6 +14,22 @@ import { spawn } from 'node:child_process';
 const isWeb = (target) => /^https?:\/\//.test(target);
 
 /**
+ * A web address as the address it really is. Parsing it makes spaces and quotes
+ * into %20 and %22, and a page address that is not an address at all (a
+ * newline, a stray quote) is refused rather than handed to anything.
+ */
+export function cleanUrl(target) {
+  try {
+    // The parser quietly drops a newline or tab; one in an address is not an address.
+    if (/[\u0000-\u001f]/.test(String(target))) return null;
+    const url = new URL(String(target));
+    return /^https?:$/.test(url.protocol) ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Only pages inside the project are opened. A folder name comes from the
  * model, and a UNC path (\\host\share) would have explorer reach out to
  * another machine.
@@ -26,15 +42,17 @@ export function insideRoot(target, root) {
 /**
  * Open a URL or a page inside `root`. Returns whether an opener was started.
  *
- * A file goes to explorer on Windows, not `cmd /c start`: an & in a folder
- * name would be a second command to cmd.
+ * Nothing goes through cmd: an & in a folder name or in a web address would be
+ * a second command to it (`start http://a/?x=1&calc` ran calc). A file goes to
+ * explorer, an address to the system's web handler, each as its own argument.
  */
 export function openInBrowser(target, { root }) {
   const web = isWeb(target);
-  if (!web && !insideRoot(target, root)) return false;
+  const url = web ? cleanUrl(target) : null;
+  if (web ? !url : !insideRoot(target, root)) return false;
   const [cmd, args] = process.platform === 'win32'
-    ? (web ? ['cmd', ['/c', 'start', '', target]] : ['explorer.exe', [target]])
-    : [process.platform === 'darwin' ? 'open' : 'xdg-open', [target]];
+    ? (web ? ['rundll32.exe', ['url.dll,FileProtocolHandler', url]] : ['explorer.exe', [target]])
+    : [process.platform === 'darwin' ? 'open' : 'xdg-open', [web ? url : target]];
   try {
     // A missing opener (no xdg-open) fails later, as an event; unheard, it would crash ucode.
     spawn(cmd, args, { stdio: 'ignore', detached: true, windowsHide: true }).on('error', () => {}).unref();

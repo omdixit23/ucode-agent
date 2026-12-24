@@ -1,12 +1,23 @@
 name: tests
 
+# Also the gate for publishing: publish.yml calls this file for the tagged commit and
+# publishes only if every gating job passes (gate: true leaves the macOS job out).
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
+    inputs:
+      gate:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
+
+env:
+  UCODE_SNAPSHOTS: '0'
+  UCODE_LESSONS: '0'
 
 jobs:
   test:
@@ -14,18 +25,44 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
+        node: [22, latest] # the oldest ucode supports, and whatever is current
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      # Third-party actions are pinned to a full commit SHA, the version in the comment.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: 22
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci
       - run: npm test
-        env:
-          UCODE_SNAPSHOTS: '0'
-          UCODE_LESSONS: '0'
+
+  # macOS runs on pushes and pull requests but is never part of the publish gate.
+  # An earlier commit (cfc1659, "no runner picked it up") dropped it because its job
+  # sat in the queue and never started; a gate that can wait forever would stop a
+  # release for a reason that has nothing to do with the code. If a macOS runner is
+  # available it reports here, and a failure shows as a failed job without blocking.
+  macos:
+    if: ${{ !inputs.gate }}
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, latest]
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm test
 
   # What a new user does: install the packed package globally and run it.
   install:
@@ -33,11 +70,13 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        node: [22, 26]
+        node: [22, latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}
       - run: npm pack

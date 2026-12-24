@@ -258,21 +258,22 @@ export default async function ({ test, section, ok, eq }) {
       for (const name of readdirSync(path.join(ROOT, dir))) {
         const at = `${dir}/${name}`;
         if (statSync(path.join(ROOT, at)).isDirectory()) walk(at);
-        else if (/\.(?:js|mjs|json)$/.test(name)) files.push(at);
+        else if (/\.(?:js|mjs|json|md|html|css|tsx?|txt)$/.test(name)) files.push(at);
       }
     };
-    walk('src');
+    // skills/ and templates/ ship too; the apps they teach may name other AI products, so only the hashed name is checked there.
+    walk('src'); walk('skills'); walk('templates'); walk('test');
     // DeepSeek and Google AI Studio are named as providers you can pick (/key), not as what answers.
     const names = /gemini|gemma|flash-lite|\bglm\b|\bkimi\b|\bqwen|\bllama\d/i;
     // Hashed, so that checking for a name does not publish it.
     // The companies are named (/privacy says where your code goes); the models are not.
     const hidden = new Set(['1d1d155e75844591', '751a16d8cb41ea83', '4016c3db3bc3c731', '2c348893efb2316e', '6749675d80a1faa7']);
     const hash = (w) => createHash('sha256').update(w).digest('hex').slice(0, 16);
-    const named = (l) => names.test(l) || (l.toLowerCase().match(/[a-z]+/g) ?? []).some((w) => hidden.has(hash(w)));
+    const named = (l, f) => (/^(?:skills|templates|test)\//.test(f) ? false : names.test(l)) || (l.toLowerCase().match(/[a-z]+/g) ?? []).some((w) => hidden.has(hash(w)));
     for (const f of files) {
       let text;
       try { text = readFileSync(path.join(ROOT, f), 'utf8'); } catch { continue; } // not everything is in every checkout
-      const line = text.split('\n').find(named);
+      const line = text.split('\n').find((l) => named(l, f));
       ok(!line, `${f}: ${line?.trim().slice(0, 120)}`);
     }
   });

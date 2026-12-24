@@ -15,7 +15,7 @@ import chalk from 'chalk';
 import {
   theme, blue, sky, dim, boxTop, boxBottom, boxRow,
   BANNER, BANNER_WIDTH, SPINNER, clip, shortenPath, asLabel, padVis, visLen, planLine, bannerPaint, modeChip, narrationMark, groupKind,
-  tidyReply, trimAnswer, CREDIT,
+  tidyReply, trimAnswer, CREDIT, bright,
 } from './theme.js';
 import { formatDuration, doneLine } from './activity.js';
 import { renderer, render } from './markdown.js';
@@ -26,7 +26,7 @@ const COMMANDS = [
 ];
 
 /** The tag on an approval prompt. */
-export const badge = (risk) => ({ command: ' shell ', mcp: ' tool ', trust: ' project ' })[risk] ?? ' outside project ';
+export const badge = (risk) => ({ command: ' shell ', mcp: ' tool ', trust: ' project ', danger: ' careful ' })[risk] ?? ' outside project ';
 
 export class Plain {
   constructor({ cwd, input = process.stdin, output = process.stdout } = {}) {
@@ -38,9 +38,26 @@ export class Plain {
     this.frame = 0;
     this.md = renderer(output.columns || 80);
 
-    this.rl = readline.createInterface({
-      input,
-      output,
+    this.input = input;
+    // Input is queued rather than read with rl.question(). When stdin is a
+    // pipe, readline emits every buffered line at once, so a question-per-turn
+    // loop would drop all but the first. Queueing behaves the same way
+    // interactively and makes piping work.
+    this.queue = [];
+    this.waiters = [];
+  }
+
+  /**
+   * The readline interface, made the first time something is asked. Making it
+   * in the constructor put a listener on stdin for every Plain that was never
+   * closed (an Agent with no question to ask), and ten of them was the
+   * MaxListenersExceededWarning in the test runs.
+   */
+  get rl() {
+    if (this._rl) return this._rl;
+    const rl = readline.createInterface({
+      input: this.input,
+      output: this.output,
       historySize: 200,
       completer(line) {
         if (!line.startsWith('/')) return [[], line];
@@ -48,25 +65,18 @@ export class Plain {
         return [hits.length ? hits : COMMANDS, line];
       },
     });
-
-    // Input is queued rather than read with rl.question(). When stdin is a
-    // pipe, readline emits every buffered line at once, so a question-per-turn
-    // loop would drop all but the first. Queueing behaves the same way
-    // interactively and makes piping work.
-    this.queue = [];
-    this.waiters = [];
-
-    this.rl.on('line', (line) => {
+    rl.on('line', (line) => {
       const clean = line.replace(/^﻿/, ''); // strip a BOM on the first line
       const waiter = this.waiters.shift();
       if (waiter) waiter(clean);
       else this.queue.push(clean);
     });
-
-    this.rl.on('close', () => {
+    rl.on('close', () => {
       this.closed = true;
       while (this.waiters.length) this.waiters.shift()(null);
     });
+    this._rl = rl;
+    return rl;
   }
 
   width() {
@@ -110,7 +120,7 @@ export class Plain {
       ? BANNER.map((art, i) => {
           const [label, value] = facts[i] ?? ['', ''];
           const right = label
-            ? `${dim(label.padEnd(9))}${chalk.white(clip(value, room - 9))}`
+            ? `${dim(label.padEnd(9))}${bright(clip(value, room - 9))}`
             : (value ? dim(value) : '');
           return `  ${bannerPaint(i)(art)}   ${right}`;
         })
@@ -118,7 +128,7 @@ export class Plain {
           `  ${blue.bold('U C O D E')}  ${dim(CREDIT)}`,
           ...facts
             .filter(([label]) => label)
-            .map(([label, value]) => `  ${dim(label.padEnd(9))}${chalk.white(clip(value, width - 16))}`),
+            .map(([label, value]) => `  ${dim(label.padEnd(9))}${bright(clip(value, width - 16))}`),
         ];
 
     this.write('');
@@ -225,7 +235,7 @@ export class Plain {
 
   startSpinner(text = 'thinking') {
     this.stopSpinner();
-    if (!this.output.isTTY) return; // a pipe does not want animation frames
+    if (!this.output.isTTY || process.env.TERM === 'dumb') return; // a pipe or a dumb terminal cannot redraw a line
     this.spinnerText = asLabel(text);
     this.since = Date.now();
     this.timer = setInterval(() => {
@@ -239,8 +249,7 @@ export class Plain {
   paintSpinner() {
     const since = this.turn?.start ?? this.since;
     const secs = Math.round((Date.now() - since) / 1000);
-    const meta = [this.turn?.steps ? `step ${this.turn.steps}` : '', secs >= 2 ? formatDuration(secs * 1000) : '']
-      .filter(Boolean).join(' · ');
+    const meta = secs >= 2 ? formatDuration(secs * 1000) : ''; // no step counts: they are not shown anywhere else
     const line = `  ${blue(SPINNER[this.frame])} ${dim(this.spinnerText)}` + (meta ? dim(` · ${meta}`) : '');
     this.output.write(`\r\x1b[K${padVis(line, this.width() - 1)}`);
   }
@@ -280,13 +289,19 @@ export class Plain {
 
   nextLine() {
     if (this.queue.length) return Promise.resolve(this.queue.shift());
-    if (this.closed) return Promise.resolve(null);
+    if (this.closed || this._rl?.closed) return Promise.resolve(null);
     return new Promise((resolve) => this.waiters.push(resolve));
   }
 
   promptWith(text) {
-    this.rl.setPrompt(text);
-    this.rl.prompt();
+    // Piped input that has run out: readline throws if asked to prompt after
+    // it closed, which crashed every command that asks something (/permissions).
+    // No answer is a no, the same as end of input anywhere else.
+    if (!this.queue.length && (this.closed || this.rl.closed)) return Promise.resolve(null);
+    if (!this.rl.closed) {
+      this.rl.setPrompt(text);
+      this.rl.prompt();
+    }
     return this.nextLine();
   }
 
@@ -297,7 +312,7 @@ export class Plain {
 
   async confirm({ action, detail, risk, always }) {
     this.stopSpinner();
-    this.output.write(`\n${chalk.inverse(theme.warn(badge(risk)))} ${chalk.white(action)}\n`);
+    this.output.write(`\n${chalk.inverse(theme.warn(badge(risk)))} ${bright(action)}\n`);
     for (const line of String(detail ?? '').split('\n')) {
       if (line) this.output.write(dim(`  ${line}\n`));
     }
@@ -336,12 +351,12 @@ export class Plain {
 
     this.output.write('\n');
     if (known) {
-      this.output.write(`${theme.error('✗')} ${chalk.white(`Failed while ${err.attempted}.`)}\n`);
+      this.output.write(`${theme.error('✗')} ${bright(`Failed while ${err.attempted}.`)}\n`);
       this.output.write(`  ${err.failed}\n`);
       if (err.fix) this.output.write(`  ${blue('→')} ${err.fix}\n`);
       if (err.kind) this.output.write(dim(`  (${err.kind})\n`));
     } else {
-      this.output.write(`${theme.error('✗')} ${chalk.white('Something broke inside ucode.')}\n`);
+      this.output.write(`${theme.error('✗')} ${bright('Something broke inside ucode.')}\n`);
       this.output.write(`  ${err?.message ?? String(err)}\n`);
       this.output.write(`  ${blue('→')} That is a bug in ucode rather than in your project. Re-run with --debug.\n`);
     }
@@ -355,6 +370,7 @@ export class Plain {
 
   close() {
     this.stopSpinner();
-    this.rl.close();
+    this.closed = true;
+    this._rl?.close();
   }
 }

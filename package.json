@@ -1,7 +1,7 @@
 {
   "name": "@omdixit23/ucode",
-  "version": "1.74.2",
-  "description": "Free, open-source AI coding agent for your terminal: builds whole apps in about a minute with no key and no setup, edits real code, checks and fixes its own work.",
+  "version": "1.75.0",
+  "description": "Free, open-source AI coding agent for your terminal: builds apps from one sentence with no key and no setup, edits real code, checks and fixes its own work.",
   "type": "module",
   "main": "ucode.js",
   "bin": {

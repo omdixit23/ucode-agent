@@ -3,7 +3,7 @@
 # ucode
 
 **A free, open-source AI coding agent for your terminal.**<br>
-Builds whole apps in about a minute, free and with no key — then opens them and clicks through to check its own work.
+Say what you want. It writes the code, runs it, opens the app and checks its own work.
 
 [![npm](https://img.shields.io/npm/v/@omdixit23/ucode?color=4d8dff&label=npm)](https://www.npmjs.com/package/@omdixit23/ucode)
 [![downloads](https://img.shields.io/npm/dm/@omdixit23/ucode?color=4d8dff)](https://www.npmjs.com/package/@omdixit23/ucode)
@@ -17,461 +17,199 @@ Builds whole apps in about a minute, free and with no key — then opens them an
 </div>
 
 ```bash
-npm i -g @omdixit23/ucode   # Node 22 or newer
-ucode                       # in any project folder: no key, no account, no setup
+npm i -g @omdixit23/ucode   # needs Node 22 or newer
+ucode                       # in any folder
 ```
 
-A coding agent that lives in your terminal — free, with no key to set up, or on Ollama with no internet at all. It
-reads your code, edits it, runs your commands, checks its own work, and keeps
-every conversation on disk. If it helps you, a ⭐ helps other people find it.
+The first time, ucode asks how you want to run it. Pick **Free shared service**: no key, no account. Then type
+what you want, for example:
 
-## At a glance
+- `make me a simple to-do app`
+- `the login button does nothing, fix it`
+- `explain what this project does`
 
-| | |
-| --- | --- |
-| **Builds** | a whole app in about a minute, from a starter that already works, opened for you when it does |
-| **Thinks** | a thinking level per step — cheap on easy steps, more on the plan, most when a fix has failed |
-| **Designs** | its own tone, typefaces and accent for every app, and a check that sends the generated look back |
-| **Checks** | types, syntax, related tests, the running server's errors, and the page itself — opened and clicked |
-| **Fixes** | sends problems back to the model, tries a different approach when a fix fails, learns the common ones |
-| **Edits real code** | finds the code first, smallest change in the code's own style; renames by code shape |
-| **Undoes** | `/undo [n]` puts the whole project back, including what commands changed |
-| **Git** | `/diff`, `/commit` with a written message, `/review` for bugs |
-| **Extends** | MCP servers, hooks, skills, your own slash commands |
-| **Pops up** | type `/` for a live list of commands; questions, pickers, `/help`, `/stats`, `/mcp` and the rest open over the input box, not in the chat |
-| **Restyles** | itself and your terminal, when you ask: "make ucode orange and my terminal navy" |
-| **Automates** | `ucode -p "task" --json` for scripts and CI; `npm run eval` runs ten real jobs |
-| **Stays free** | no key and no account: 100 free messages a day, or your own provider and any of its models (`/key`) — or Ollama, offline |
+Don't like what it did? Type `/undo`. Everything ucode can do is listed in `/help`.
 
-## Install
-
-```bash
-npm i -g @omdixit23/ucode
-```
-
-Had the old `ucode-agent`? Remove it first, since both install the `ucode` command: `npm rm -g ucode-agent`.
-
-Then, in any project:
-
-```bash
-ucode
-```
-
-Needs Node 22 or newer.
-
-## The AI behind it
-
-There is nothing to set up. ucode sends each request to its own service, which
-answers it; there is no key, no account and no model to choose.
-
-**100 free messages a day.** The free service gives each person 100 messages a
-day; the day starts with your first message and lasts 24 hours. A message is
-one thing you ask, however many steps ucode takes to do it. When 20 or fewer
-are left, the status line says so.
-
-**Or your own provider.** A brand-new install asks first: the free shared
-service, or one of 12 providers — OpenRouter, NVIDIA, Google AI, Groq,
-Cerebras, Mistral and GitHub Models (all with free tiers), Ollama and LM Studio
-(offline, no key), or OpenAI, Anthropic and DeepSeek (paid). Pick one, paste
-your key, and choose from that provider's own model list, free models first;
-type to search it. ucode then talks to that provider directly, on that
-provider's limits. `/key` changes provider, `/model` changes model, `/key
-remove` goes back to the free service. Keys are saved only on your computer, in
-`~/.ucode/.env`.
-
-### Privacy
-
-Your messages and code go through ucode's relay to free AI services from
-**NVIDIA** and **OpenRouter**. The relay stores nothing. With your own
-provider, ucode skips the relay and talks to that provider directly. A random id made on your
-computer counts your free messages; nothing personal is sent. `/privacy` shows
-this in ucode.
-
-**The AI services may keep your prompts and code and train on them.** Do not use
-ucode on code you are not free to share. To keep everything on your own
-computer, run it on [a server of your own](#your-own-server).
-
-When the free services are busy for everyone, ucode says so and when they start
-again, and a build that was under way carries on by itself then. Every other failure says what happened and what to do, and only the
-ones that asking again can fix are asked again. A reply that is cut off part way
-is never treated as a finished one, so half a file never lands on your disk.
-`ucode doctor` says whether the service is up and how much of today is left.
+If it helps you, a ⭐ helps other people find it.
 
 ## What it does
 
-**Twenty-one tools, and any MCP server you add.** `create_app`, `read_file`, `read_files`, `write_file`,
-`batch_write`, `edit_file`, `multi_edit`, `edit_files`, `rename_symbol`,
-`find_symbol`, `outline`, `type_of`, `add_block`, `list_dir`, `glob`, `grep`,
-`run_command`, `run_commands`, `look_at_app`, `web_search`, `deploy`. Read-only
-calls run in parallel, and start the moment the model finishes writing them —
-while the rest of its reply is still arriving. Anything that writes runs on its
-own, in order.
-
-**It asks rather than guesses.** `type_of` opens a language service on the
-TypeScript the project itself has installed and gives back the exact signature,
-the JSDoc, and where a thing is defined — inferred types included. `find_symbol`
-answers "where is this declared", which is the question `grep` is usually being
-asked badly. `rename_symbol` renames by code shape, knowing where strings and
-comments begin, because a find-and-replace that matched too much is the most
-common broken edit.
-
-**It checks itself as it goes.** After a change: an incremental type check that
-answers in about a second rather than a cold minute, then the tests that reach
-the files just changed, then anything the running dev server has complained
-about since the last look. All three come back the way an error does, so the
-model fixes them without being told.
-
-**New apps are ready in seconds.** A starter installed once is kept and
-hard-linked into the next app — the same files under another name, so it costs
-no extra disk and skips the wait entirely.
-
-**Apps start from a ready-made starter — and finish in the same call.**
-`create_app` copies a starter that is already known to build, and takes the
-app's files with it, so a one-page app is a single round trip: the starter
-lands, the model's files are written over it, and the starter's own files come
-back inside the result so there is nothing to read afterwards.
-
-The default starter is `plain-html`: one page, one stylesheet, one module,
-nothing to install and nothing to build. A tasks app, a game, a calculator or a
-visualisation is finished before a framework would have finished installing.
-`next-shadcn` is there for routes, a database or many screens — Next.js 16,
-TypeScript, Tailwind 4, shadcn/ui with 25 components, light/dark, toasts and a
-considered theme. Setting that up by hand is about four minutes
-(`create-next-app` and the shadcn CLI measured at 116s and 130s) plus a dozen
-round trips; the copy takes under a second, and its install runs in the
-background while the model writes the first components.
-
-**Built to be fast, and measured.** A traced build of a small Next.js app went
-from 17 minutes and 116 model steps to about 6 minutes and 25 steps, by fixing
-where the time actually went:
-
-- Edits return the file as it now stands, so the model does not re-read it.
-- Files written more than a few steps ago stop being re-sent in full; the
-  conversation stays small, so every step answers faster.
-- A file-write whose JSON is malformed — a missing comma, an unescaped quote in
-  the code, raw line breaks — is repaired instead of thrown away with all its
-  output.
-- An edit whose `old_string` is slightly off — a middle line remembered wrong,
-  escapes written out, a blank line at either end, a different indent — still
-  lands, through fallback matchers. Found in two
-  places is still refused, and so is a match far bigger than what was asked
-  for. `replace_all` does a rename in one call.
-- A missing file comes back with the lookalikes beside it ("did you mean
-  App.jsx?"), and a tool named with the wrong case runs as the tool it means,
-  instead of each costing a round trip to learn a spelling.
-- Every write is parsed on the spot, so a syntax error comes back in the same
-  step rather than a minute later from a failed build.
-- A failed build that is missing a component or package says exactly which
-  command fixes it.
-- The starter is the shadcn models already know (Radix), so the code they write
-  compiles the first time.
-- A new app goes out without the tools it has nothing to point at — no symbol
-  lookup, no rename, no type query in an empty folder — and an instruction pack
-  that loads itself sends its short form, with the full one a `load_skill`
-  away. Both are re-read by the provider on every step, so what is not in the
-  request is time off every one of them.
-- Ready-made blocks for a page with no build step as well as for React: a list you
-  can add to, tick off, rename and remove, a filter row, a localStorage store, a
-  dialog, toasts, a theme toggle. Typing is the slowest part of a build, and each
-  block is a hundred lines nobody has to type.
-- A nested argument written the wrong way — a JSON string, a { path: contents } map
-  — is read rather than refused. Each refusal was a round trip spent being told
-  something that could simply be parsed.
-- A tool that was not offered is refused rather than quietly run, so withholding one
-  from a new project, or from plan mode, means what it says.
-- The closing message is cut to eight lines. A build that ends with the request
-  read back and every feature ticked off is a status report nobody asked for,
-  and it is the last thing left on screen.
-
-`UCODE_TRACE=1` writes every model call and tool, with its duration, to
-`~/.ucode/trace.jsonl`.
-
-Measured on "build me a simple todo app" — same prompt, same model, two traced
-runs: **27 model calls, 8 failed tool calls, no finished app** before this round of
-work; **14 model calls, no failures, a working app in under two minutes** after it.
-
-**Deploy in one line.** Say "deploy it", or type `/deploy [folder]`, and the app
-goes live on Vercel. ucode picks a short project name that fits the app and is
-free (`food-iq`, else `food-iq-app`…), copies the app's `.env` keys to Vercel as
-encrypted variables, refuses code with a secret written into it (and says how to
-move it to a server route), and gives you the link. Deploying again updates the
-same link. Needs a token from vercel.com/account/tokens in `~/.ucode/.env` as
-`VERCEL_TOKEN=...`.
-
-**A look for every app.** `create_app` takes a design preset — ocean, grove,
-sunset, graphite, violet or citrus — each a full light and dark palette with its
-own font, so apps stop looking like the same default blue.
-
-**Every turn can be taken back.** `/undo` puts back every file the last turn
-changed — a rewritten file returns byte for byte, a file that did not exist
-before is removed again. Each write keeps the original the first time that turn
-touches it, so what comes back is the state before the turn rather than before
-the last of six edits to the same file. An agent that writes to your disk on
-its own should be able to take it back, whether or not the project has git.
-
-**It notices when it is going round in circles.** The same failing edit, an edit
-that changes nothing, or a build failing on the same errors three times gets a
-firm, specific note, and a firmer one if that does not work.
-
-**Change its mind while it works.** A message you send mid-turn joins the turn at
-its next step instead of waiting for the end. Commands still wait.
-
-**Long output keeps its end.** When a command prints more than fits, the model
-gets both ends of it, where the errors are, and all of it is in
-`.ucode/output` to read or search.
-
-**It never dies at the daily limit.** When the free daily limit runs out mid-build,
-ucode counts down to the reset and carries on by itself.
-
-**You can see it working.** The status row shows the current step with a light
-sweeping across it, the step count and the time, and each answer ends with
-`✓ Done in 6m 12s · 25 steps`. When a dev server comes up, the app opens in your
-browser (`UCODE_OPEN=0` turns that off).
-
-**`/stats` and `ucode doctor`.** `/stats` shows the session's time, steps, tokens,
-files and builds. `ucode doctor` (or `/doctor`) checks Node, npm, git, the AI
-service and today's free requests left, the browser, the Vercel token and the
-version, with the fix for anything wrong.
-
-**Parallel workers.** When a build splits into parts that touch different files
-— the API route, the upload component, the results view — the model hands them
-to up to three workers that build at the same time, each line in the transcript
-tagged with the worker's name. File writes take turns so two never collide.
-
-**Installs that start early.** The moment a `package.json` with dependencies is
-written, its install starts in the background while the rest of the app is
-still being written. An install the model asks for later waits for that one
-instead of running twice, and anything run in that folder waits for it too.
-
-**It opens what it built and uses it.** Every app build ends with a look — not
-when the model remembers to ask for one, but as part of the same pass that
-type-checks. It opens the app in a real browser (the Edge, Chrome or Brave already on
-your machine, so there is nothing extra to download) at 375px and 1440px, and
-serves the folder itself when there is no dev server to point at, which is how
-a three-file app gets checked at all.
-
-Then it uses the app. It types into the first field, presses Enter, and clicks
-the button that submits — and if the page gains no elements, changes no text
-and stores nothing, that is reported as the thing to fix before anything else.
-A page that renders and has no working behaviour passes a type check, a syntax
-check and a screenshot; the only way to find out is to press something.
-
-It also reports console errors, failed requests, content that spills off a
-phone screen, broken images and unlabeled controls, saves screenshots to
-`.ucode/screenshots`, and has the AI review them the way a designer
-would. The model fixes what it finds before calling the app done. Both widths load at once, and the designer review — the slow part — runs
-on the first look at an app in each request and is skipped, not waited on, when
-the service is busy. The look after the fixes re-runs only the fast checks:
-a few seconds.
-
-**Errors fixed before you see them.** When the model says it is done, ucode
-type-checks every file it changed — `tsc --noEmit` for TypeScript projects,
-a syntax check for JavaScript and Python — and hands any errors back to fix,
-up to three rounds.
-
-**A plan you can see.** For longer jobs the model keeps a short checklist, with
-a bar across the top for how far along it is and one row per step, so the one in
-progress is findable without reading the rest:
-
-```
-  ━━━━──────  2/5
-    ✓ Scaffold
-    ✓ Upload
-    ▸ Score dial
-    ○ Findings
-    ○ Polish
-```
-
-**It knows the project before it asks.** Each turn starts with a map of every
-file and the names each code file exports, so the model goes straight to the
-right file instead of searching for it.
-
-**Project memory.** `UCODE.md` in a project — and `~/.ucode/UCODE.md` for how you
-like to work everywhere — is read at the start of every turn. `/remember <note>`
-adds a line to it.
-
-**Edits that never guess.** `edit_file` matches exactly once or it fails, and
-when it fails it says *why*. It tolerates what does not matter — tabs against
-spaces, a different indent depth, Windows line endings — and re-indents the
-replacement to fit the file, but a match found twice is still refused.
-`edit_files` changes several files in one call, and writes none of them if any
-edit fails.
-
-**Diffs with real line numbers.** Removed lines are numbered where they were,
-added lines where they now are. Numbers you can jump to, not decoration.
-
-**Live commentary.** `● Listing src`, `● Running npm test` — what it is doing,
-as it does it, named after the file or command rather than the tool.
-
-**Two modes.** Build edits and runs. Plan reads and researches with the writing
-tools withheld, which is stronger than asking a model nicely. `ctrl+b` swaps
-them; the chip inside the input box says which is live.
-
-**Sessions.** Everything is on disk under `~/.ucode/sessions`, saved after every
-step. `/resume` lists them with what each one was actually about, the ones from
-this folder first. Press `d` twice on one to delete it — the list stays open, so
-clearing out several is quick — or `/session delete 2,5`.
-
-**It updates itself.** Each launch checks npm in the background and, if there is
-a newer version, installs it while you work. The next launch is the new one.
-Set `UCODE_NO_UPDATE=1` to turn that off.
-
-**A context window that folds rather than forgets.** Past 75% the oldest turns
-are summarised instead of dropped, never cutting between a tool call and its
-result. The full history stays on disk regardless.
-
-**Screenshots.** Mention a `.png` in your message and it gets attached.
-
-## Skills
-
-A skill is a folder with a `SKILL.md`: frontmatter, then instructions. Only the
-names and one-line descriptions go into the system prompt — a body is pulled in
-when it is wanted, so the prompt stays the same size however many you add.
-
-| Skill | For |
+| | |
 | --- | --- |
-| `ui-ux` | interfaces: direction, tokens, layout, states, motion, accessibility |
-| `build-app` | going from nothing to something running, and proving it runs |
-| `debug` | finding the real cause instead of the first plausible one |
-| `code-review` | reviewing a change the way a careful colleague would |
-| `write-tests` | tests that fail for the right reason |
-| `ai-features` | model-backed features: prompts with rules, validated JSON, images, failure handling |
-| `security` | secrets, auth, ownership checks, injection, XSS, CSRF, SSRF, uploads |
-| `performance` | measure first, find the real bottleneck, prove the win with numbers |
-| `refactor` | change the shape of code without changing what it does |
+| **Builds apps** | from one sentence, starting from a small page that already works, or Next.js when you need a server |
+| **Checks its work** | types, syntax and the tests that touch what it changed; then it opens an app it made in your own Chrome, Edge or Brave, types and clicks, and fixes what is broken |
+| **Tells you the truth** | if something is still broken when it stops, it says so |
+| **Edits real code** | finds the right place first, makes the smallest change, and keeps the file's own spacing, line endings and accents |
+| **Takes it back** | `/undo` puts the project back as it was before the last request, including what commands changed; edits you made yourself since then are kept |
+| **Asks when it matters** | risky things, like deleting files outside the project or `git push --force`, need your yes; ordinary work does not |
+| **Works with helpers** | up to three at once on parts that touch different files |
+| **Runs things in the background** | a dev server or a long build keeps going while you carry on; `/tasks` shows them |
+| **Works anywhere** | your terminal, a script or CI, inside an editor, or from a GitHub comment |
 
-**Every skill loads itself** when the request calls for it — an app pulls in
-`ui-ux` and `build-app`, "it crashes" pulls in `debug`, an AI feature pulls in
-`ai-features`, an API key pulls in `security` — so the whole skill is in
-context before the model takes its first step. Waiting for the model to decide it needs design guidance means
-finding out it did not after the app is built.
+## The AI behind it
 
-Add your own in `.ucode/skills/<name>/SKILL.md` inside a project. A project
-skill shadows a built-in of the same name. Give it an `auto:` line and it loads
-itself too:
+**Free shared service.** Each person gets 100 messages a day. The day starts with your first message and lasts 24
+hours, and one message is one thing you ask, however many steps it takes. It is shared by everyone, so it can be
+busy or run out for the day; ucode says so, and an open ucode carries on by itself when it knows the time it comes back.
 
-```markdown
----
-name: house-style
-description: How we write services here.
-auto: endpoint, handler, migration
----
+**Your own provider.** Type `/key` and pick one of 12: OpenRouter, NVIDIA, Google AI, Groq, Cerebras, Mistral and
+GitHub Models (all with free tiers), OpenAI, Anthropic and DeepSeek (paid), or Ollama and LM Studio on your own
+computer. `/model` changes the model. `/key remove` goes back to the free service. Your key is saved only on your
+computer, in `~/.ucode/.env`, sent only to that provider, and never given to the commands ucode runs.
 
-Everything after the frontmatter is the instruction.
+**Your own server.** Anything that speaks the OpenAI format works, with no internet if it runs on your computer:
+
 ```
+UCODE_BASE_URL=http://localhost:11434/v1
+UCODE_MODEL=name
+```
+
+Put those two lines in `~/.ucode/.env` (and `UCODE_API_KEY` if your server needs one). A better model does better
+work: ucode can only be as clever as the AI you run it on.
+
+### Privacy
+
+- **Free service:** your messages and code go through ucode's relay to free AI services from **NVIDIA** and
+  **OpenRouter**. **Those services may keep them and train on them**, so do not use it on code you are not free to share.
+- **The relay keeps no messages and no code.** For one day it keeps two counts, so the free service stays fair: one for a
+  random id made on your computer, and one for your internet address.
+- **Your own provider or server:** ucode talks to it directly. The relay sees nothing.
+
+`/privacy` says the same inside ucode.
 
 ## Commands
 
+Type `/` for the list, or press `ctrl+p`.
+
 | | |
 | --- | --- |
-| `/help` | the list |
-| `ctrl+p` | the command list, from anywhere — or type `/` |
-| `/resume` | pick up an earlier conversation — `/session`, `/sessions` too |
-| `/session delete 2,5` | delete saved conversations by number (or `d d` in the list) |
-| `/new` | save this one and start fresh |
-| `/remember <note>` | add a standing note to this project's `UCODE.md` |
-| `/undo [n]` | put the project back as it was before the last turn — or `n` turns — including what commands changed |
-| `/diff` | what has changed this session |
-| `/commit [msg]` | commit the changes, with a message written from the diff if you give none |
-| `/review` | read the uncommitted changes for bugs, changing nothing |
-| `/init` | read the project and write its `UCODE.md` |
-| `/mcp` | connected MCP servers and their tools — `/mcps` too |
-| `/compact` | summarize earlier turns now, to free up room |
-| `/rename <name>` | give this conversation a name |
-| `/key [remove]` | free shared service, or your own provider and key |
-| `/model [name]` | pick one of your provider's models (free ones first) |
+| `/help` | everything ucode can do |
+| `/undo [n]` · `/redo` | take back the last request, or the last n · bring it back |
+| `/diff` | the real changes this session, line by line (`/diff last`: only the last request) |
+| `/commit [message]` | commit the changes, with a message written for you |
+| `/review` | check the uncommitted changes for bugs, changing nothing |
+| `/look [url]` | open the running app and say what is on the page |
+| `/deploy [folder]` | put the app online on Vercel and get its link |
+| `/tasks` | what runs in the background; `/tasks 2` shows its output, `/tasks stop 2` stops it |
+| `/resume` | earlier conversations; `/session delete 2,5` removes saved ones |
+| `/new` · `/fork` | a fresh conversation · a new one from an earlier message |
+| `/export` · `/copy` | save the conversation as a file · copy the last reply |
+| `/rename <name>` | name this conversation |
+| `/compact` | sum up earlier messages now, to free up room |
+| `/init` · `/remember <note>` | write `UCODE.md`, a note about this project · add a line to it |
+| `/agent` · `/children` | pick which agent works · what the helpers did |
+| `/skills` | what ucode knows how to do |
+| `/mcp` | connected add-ons; `/mcp login <name>` signs in to one |
+| `/search <words>` | look something up on the web (needs a free Tavily key) |
+| `/key` · `/model` | provider and key · model |
+| `/permissions [ask\|auto]` | ask before every command, or only before risky ones |
+| `/sandbox [on\|off]` | let commands write only inside this project (macOS and Linux) |
+| `/theme [what]` | how ucode or your terminal looks; or just ask in words |
+| `/stats` · `/doctor` | time, steps and tokens · check that everything ucode needs works |
 | `/privacy` | where your messages and code go |
-| `/permissions [ask\|auto]` | ask before every command, or run them; what is always allowed |
-| `/theme [what]` | change how ucode or your terminal looks — or just ask in words |
-| `/look [url]` | open the running app and report what is on the page |
-| `/deploy [folder]` | put the app online and get its link |
-| `/stats` | time, steps and tokens this session |
-| `/doctor` | check that everything ucode needs is working |
-| `/skills` | what it knows how to do, and what is loaded |
-| `/search <query>` | look something up on the web |
-| `/copy` | last reply to the clipboard |
-| `/clear` | clear the screen, keep the conversation |
-| `/exit` | save and quit |
+| `/clear` · `/exit` | clear the screen · save and quit |
 
-`ctrl+b` plan/build · click `+ file` (or `ctrl+o`) to add a picture or file · `esc` stops a running turn · `ctrl+d` quits ·
-`↑ ↓` scroll the conversation, or walk history once you are typing ·
-`tab` completes a command
+**Keys.** `esc` stops what it is doing. `shift+tab` switches between build (can edit) and plan (only reads).
+`ctrl+o` adds a picture or file, and `@` then part of a name then `tab` adds a project file. `ctrl+c` stops, or clears
+what you typed. `ctrl+d` quits. You can type while it works: your words join the job.
 
-Type `/` and the commands pop up over the input box, narrowing as you type:
-`↑ ↓` to choose, `enter` to run, `tab` to fill it in and add more, `esc` to close.
-Commands are not echoed into the chat (only `/deploy` is, since it starts real
-work), so typing one on the start screen leaves you on the start screen. The
-rest opens over the input box too, not in the chat — the conversation
-picker, `/help`, `/stats`, `/doctor`, `/mcp`, `/permissions`, `/skills`,
-`/theme`, `/diff` (`↑ ↓` scrolls, `esc` closes) — and every question before a
-command runs: `y`, `n` or `a` (always) then `enter`, or the arrows then
-`enter`. `enter` on its own is no, and anything else you type is sent as a
-message, so a question that pops up mid-sentence is never answered by it.
+## Going further
 
-```
-╭──────────────────────────────────────────────────────────────────────────╮
-│ /stats    time, steps and tokens this session                            │
-│ /skills   what ucode knows how to do                                     │
-│ enter runs · tab completes · esc closes                                  │
-╰──────────────────────────────────────────────────────────────────────────╯
-
-╭──────────────────────────────────────────────────────────────────────────╮
-│ /s                                                                       │
-│                                                                          │
-│  BUILD                                                                4% │
-╰──────────────────────────────────────────────────────────────────────────╯
-```
-
-### Change how it looks — and your terminal
-
-Just ask: "make ucode orange with the arc spinner", "make my terminal navy
-with a bigger font", "make the terminal a bit see-through". Or use `/theme`:
-
-```
-/theme                   what it looks like now, and the choices
-/theme orange            a new colour at once (a name, #ff8c2b, or rgb(...))
-/theme reset             ucode's own blue again
-/theme terminal reset    the terminal back the way it was
-```
-
-A new look — accent and spinner (`dots`, `line`, `arc`, `circle`, `square`,
-`bounce`, `pulse`, `star`) — lasts until you close ucode; the next launch is
-ucode's own blue again. The credit under the logo, "made and tested by om
-dixit", always stays: no look changes it.
-
-The terminal is changed the way each one allows, after you say yes:
-
-| Terminal | What changes | How long |
-| --- | --- | --- |
-| Windows Terminal | background, text, cursor, font, size, opacity — a background picture comes off so the colour shows | kept, every tab (the old settings are backed up) |
-| Terminal.app (macOS) | background, text, cursor, font, size | this window |
-| iTerm2 (macOS) | background, text, cursor | this session |
-| Linux, VS Code and others | background, text, cursor | this session |
-
-### Your own commands
-
-A file `.ucode/commands/explain.md` (or `~/.ucode/commands/` for every
-project) becomes `/explain`. Its text is the prompt; `$ARGUMENTS` is replaced
-by whatever you type after the command.
-
-### MCP servers
-
-Connect tools from any MCP server — library docs, GitHub, a database:
+### Add-ons (MCP servers)
 
 ```
 ucode mcp add context7 npx -y @upstash/context7-mcp
-ucode mcp add github --url https://api.githubcopilot.com/mcp/ --header "Authorization=Bearer ${GITHUB_TOKEN}"
+ucode mcp add notes --url https://mcp.example.com/mcp
+ucode mcp login notes
 ucode mcp list
-ucode mcp remove github
+ucode mcp remove notes
 ```
 
-They are saved in `~/.ucode/mcp.json` (`--project` puts them in this folder's
-`.ucode/mcp.json`). ucode asks before each MCP tool runs; answer `a` to always
-allow that tool. A project's own servers and hooks only run once you approve them.
+ucode asks before an add-on's tool runs; answer `a` to always allow it. Some remote add-ons need you to sign in:
+`login` opens your browser, and the sign-in is saved on your computer and sent only to that add-on. `ucode mcp logout notes`
+removes it. The old "SSE" kind of server is not supported.
 
-### Permissions and hooks
+### In your editor
 
-`.ucode/settings.json` (or `~/.ucode/settings.json`):
+`ucode acp` speaks the Agent Client Protocol, which editors such as Zed and JetBrains use to run agents. Your editor starts
+it. In Zed's `settings.json`:
+
+```json
+{ "agent_servers": { "ucode": { "command": "ucode", "args": ["acp"] } } }
+```
+
+ucode reads saved files, so save before you ask, and it runs commands itself, not in the editor's terminal. Pictures are not
+supported there yet.
+
+### In scripts and CI
+
+```
+ucode -p "fix the failing test"
+git diff | ucode -p "review this"
+ucode -p "make a quiz app" --yes --json
+```
+
+The answer goes to stdout and progress to stderr. Without `--yes`, anything that needs a yes is a no. `--output-format
+stream-json` prints one line per event. Point `-p` only at folders you trust: it runs the folder's own tests and scripts
+without asking. A project's own add-ons stay off, even with `--yes`, until you have said yes to them once in ucode itself. Exit codes: 0 done, 1 failed, gave up or still broken, 2 wrong options, 3 limit or busy, 130 stopped.
+
+### From a GitHub comment
+
+Add this workflow, with your own provider's key as a secret. Then comment `/ucode fix the failing test` on an issue or pull request.
+
+```yaml
+on:
+  issue_comment:
+    types: [created]
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+jobs:
+  ucode:
+    if: startsWith(github.event.comment.body, '/ucode')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false   # required: keeps GitHub's token away from the AI
+      - uses: omdixit23/ucode-agent@main
+        with:
+          api-key: ${{ secrets.UCODE_API_KEY }}
+          provider: openrouter
+          model: <a model from your provider>
+```
+
+Only people who can write to the repository can start it, and it never runs on a pull request from a fork. Changes come back as a
+pull request. For stricter safety, replace `@v7` and `@main` with exact commit ids.
+
+### Helpers and background tasks
+
+Ask for helpers in a git project and each works in its own temporary copy, so they do not trip over each other. Their changes
+are merged back as ordinary uncommitted edits. If two changed the same lines, the first stays and the other's version is
+kept for ucode to sort out. Without git, or in a workspace or a very large project, they share the folder and take turns.
+
+Background tasks stop when ucode closes. `esc` stops what ucode is doing, not your tasks.
+
+### Sandbox
+
+Off by default. `/sandbox on` lets commands write only to this project, temporary folders and package caches. The internet stays
+on. It uses `sandbox-exec` on macOS and needs `bubblewrap` on Linux. Windows has nothing like it, so there ucode says it cannot.
+
+### Make it yours
+
+| | |
+| --- | --- |
+| `UCODE.md` | notes about a project, read every time (`~/.ucode/UCODE.md` for all projects) |
+| `.ucode/commands/explain.md` | becomes `/explain`; `$ARGUMENTS` is what you type after it |
+| `.ucode/skills/<name>/SKILL.md` | know-how ucode loads when it is needed; an `auto: endpoint, migration` line loads it on those words |
+| `.ucode/agents/<name>.md` | a helper you describe; give it work with `@name` |
+| `.ucode/plugins/` | extra tools, written in JavaScript |
+| `.ucode/settings.json` | permissions and hooks |
+
+All of these also work from `~/.ucode/` for every project. A project's own commands, hooks, plugins and add-ons ask for your yes
+once before they are used. In a folder ucode did not make, it also asks once before it first runs the project's own code, such as
+its tests. An empty folder, or an app ucode made, never asks.
 
 ```json
 {
@@ -484,181 +222,61 @@ allow that tool. A project's own servers and hooks only run once you approve the
 }
 ```
 
-`"commands": "ask"` puts every command to you first (`/permissions ask`);
-answering `a` adds it to `allow`. A `beforeCommand` hook that exits non-zero
-stops the command; it sees it in `UCODE_COMMAND`.
-
-### Run it without a keyboard
-
-```
-ucode -p "fix the failing test"            prints the answer
-ucode -p "make a quiz app" --json --yes    one JSON line: ok, answer, files, steps, requests, time
-```
-
-Progress goes to stderr. With no `--yes`, anything that would be asked is declined.
-`npm run eval` runs ten real jobs this way and checks each one — use it before
-a release (it spends about 30 free requests, and takes about seven minutes).
-
-### Your own server
-
-Any OpenAI-compatible server works, Ollama on your own computer included —
-free and offline:
-
-```
-UCODE_BASE_URL=http://localhost:11434/v1 UCODE_MODEL=name ucode
-```
+A `beforeCommand` hook that exits with an error stops the command; it finds the command in `UCODE_COMMAND`.
 
 ## How it looks
 
-It opens on a quiet screen — the name, the place to type, and the version in the
-corner:
-
 ```
-                     ██╗   ██╗ ██████╗ ██████╗ ██████╗ ███████╗
-                     ██║   ██║██╔════╝██╔═══██╗██╔══██╗██╔════╝
-                     ██║   ██║██║     ██║   ██║██║  ██║█████╗
-                     ██║   ██║██║     ██║   ██║██║  ██║██╔══╝
-                     ╚██████╔╝╚██████╗╚██████╔╝██████╔╝███████╗
-                      ╚═════╝  ╚═════╝ ╚═════╝ ╚═════╝ ╚══════╝
+              ██╗   ██╗ ██████╗ ██████╗ ██████╗ ███████╗
+              ██║   ██║██╔════╝██╔═══██╗██╔══██╗██╔════╝
+              ██║   ██║██║     ██║   ██║██║  ██║█████╗
+              ██║   ██║██║     ██║   ██║██║  ██║██╔══╝
+              ╚██████╔╝╚██████╗╚██████╔╝██████╔╝███████╗
+               ╚═════╝  ╚═════╝ ╚═════╝ ╚═════╝ ╚══════╝
 
+  ──────────────────────────────────────────────────────────────────────
+  ❯ Ask anything…   try: add a dark mode toggle that remembers the choice
+  ──────────────────────────────────────────────────────────────────────
+     BUILD    + file                                   ctrl+p commands
 
-  ╭──────────────────────────────────────────────────────────────────────────────╮
-  │ Ask anything…                                                                │
-  │                                                                              │
-  │  BUILD                                                                    0% │
-  ╰──────────────────────────────────────────────────────────────────────────────╯
-
-   try   build me a landing page for a coffee shop
-         explain what this project does and how it fits together
-         add a dark mode toggle that remembers the choice
-
-
-                                             made and tested by om dixit · v1.74.2
+                                    made and tested by om dixit · v1.75.0
 ```
 
-A light crosses the wordmark once as it opens, and the three lines under the box
-are there so an empty screen has something to say. Once you are talking, each
-message you send is marked down its left edge in the same blue as the input, so
-your own words are easy to find in a long session — and each step the agent
-takes carries the shape of the work: a hollow diamond to look, a filled one to
-change, an arrow to run.
-
-```
-▌ build a notes dashboard
-
-◇ Read 3 files
-◆ Writing index.html +148 -0
-▸ Running npm run dev
-
-The dashboard is at http://localhost:3000, and `npm run dev` brings it back up.
-
-╭──────────────────────────────────────────────────────────────────────────────────╮
-│ now add a dark mode toggle                                                       │
-│                                                                                  │
-│  BUILD                                                                        4% │
-╰──────────────────────────────────────────────────────────────────────────────────╯
-```
-
-The status sits inside the input box because it describes the thing you are
-typing into. Two facts, no more: the live mode, and how full the context window
-is. The percentage turns amber at 75%, which is where
-older turns start being folded into a summary. While a turn is running the
-middle of that row carries the spinner and the way out of it, and hands the
-space straight back when it finishes.
-
-## How it thinks
-
-- **Thinking levels.** ucode asks for a little on every step (it costs nothing on a straightforward
-  write), more on the first step of a build, and the most when a fix has
-  already failed. `UCODE_THINK=0` turns it off.
-- **A design direction for every build** — a tone, two typefaces and an accent —
-  so two apps never come out the same, and a check for the generated look
-  (the starter's colours, Inter, purple gradients, gradient text, emoji icons)
-  that sends it back to be fixed. `UCODE_DESIGN_CHECK=0` turns the check off.
-- **Learns from its mistakes.** Problems ucode keeps catching are counted in
-  `~/.ucode/lessons.json`, and the common ones are warned about before the next build.
-- **Tries a different approach** when the same problem survives a fix.
-- **Changes to existing code** get their own rules: find the code, read only
-  what is involved, make the smallest change in the code's own style.
-- **Stays under the free limit.** Requests are spaced to the per-minute
-  limit instead of being refused and waited out; `/stats` shows how many were sent.
+"Make ucode orange and my terminal navy" works too. A new look for ucode lasts until you close it. A change to Windows
+Terminal is kept, with the old settings backed up; `/theme terminal reset` puts them back.
 
 ## Options
 
 ```
-ucode [options]
+  ucode "make a quiz"   start, with that as your first message
 
-  -C, --cwd <dir>    work in another directory
-  -c, --continue     pick up the last conversation in this folder
-      --plan         start in plan mode
-  -p, --print <task> do one task with no keyboard, print the answer, exit
-      --json         with -p: one JSON object about the run
-  -y, --yes          with -p: say yes to anything that would be asked
-      --debug        print stack traces when something breaks
-  -v, --version      print the version
-  -h, --help         the above
+  -C, --cwd <dir>       work in another folder
+  -c, --continue        pick up the last conversation in this folder
+  -r, --resume <id>     pick up a saved conversation
+      --plan            start in plan mode: read, change nothing
+  -p, --print <task>    do one task with no keyboard, print the answer, exit
+  -y, --yes             with -p: say yes to anything that would be asked
+      --output-format   with -p: text, json or stream-json (--json is json)
+      --model <name>    with -p: use this model (your own provider or server)
+      --max-steps <n>   with -p: stop after n steps
+      --debug           show details when something breaks
+  -v, --version · -h, --help
 ```
 
-## Configuration
+`ucode doctor` checks that everything works, without opening ucode.
 
-| | |
-| --- | --- |
-| `~/.ucode/.env` | `TAVILY_API_KEY` for web search, `VERCEL_TOKEN` for `/deploy` |
-| `~/.ucode/settings.json`, `.ucode/settings.json` | permissions, always-allowed commands, hooks |
-| `~/.ucode/mcp.json`, `.ucode/mcp.json` | MCP servers |
-| `.ucode/commands/*.md` | your own slash commands |
-| `~/.ucode/snapshots/` | the project before each turn, for `/undo` |
-| `~/.ucode/lessons.json` | mistakes ucode keeps catching, warned about next time |
-| `~/.ucode/sessions/` | one JSON per conversation |
-| `.ucode/skills/` | skills belonging to a project |
-| `UCODE.md` | project memory, read every turn |
-| `~/.ucode/UCODE.md` | your own standing instructions, for every project |
+## Settings
 
-Environment overrides: `UCODE_WORKER_STEPS`, `UCODE_MAX_CONTEXT_TOKENS`,
-`UCODE_MAX_STEPS`, `UCODE_MAX_TOOL_OUTPUT`, `UCODE_REQUEST_TIMEOUT_MS`,
-`UCODE_STALL_MS` (how long a silent reply is waited on before asking again, 60s),
-`UCODE_PROVIDER`, `UCODE_KEY_<PROVIDER>` and `UCODE_MODEL` (your own provider; `/key` and `/model` set them), `UCODE_BASE_URL`, `UCODE_MODEL` and `UCODE_API_KEY` (a server of your own), `UCODE_NO_UPDATE`, `UCODE_THINK=0`, `UCODE_DESIGN_CHECK=0`,
-`UCODE_RPM` (requests a minute before pacing, 0 = off), `UCODE_RIPGREP=0`.
+ucode keeps its things in `~/.ucode/`: `.env` (keys), `settings.json`, `mcp.json`, `sessions/` and `snapshots/` (for `/undo`).
+App screenshots go in your temporary folder, not your project.
 
-Search uses ripgrep (`rg`) when it is installed — much faster on a big
-project — and its own search otherwise.
+- `VERCEL_TOKEN` in `~/.ucode/.env` is needed for `/deploy`; `TAVILY_API_KEY` (free) for web search.
+- ucode updates itself in the background. `"updates": "off"` in `~/.ucode/settings.json` stops that.
+- `UCODE_OPEN=0` stops it opening a finished page in your browser. `UCODE_THINK=0` turns off asking the AI to think.
+- `UCODE_CONTEXT=32k` sets the AI's memory size, when ucode cannot find it out.
+- `UCODE_TRACE=1` writes the time of every AI call and tool to `~/.ucode/trace.jsonl`.
 
-Web search needs a Tavily key — free, 1000 searches a month, no card. Without
-one, ucode answers from what it knows and says that it could not check.
-
-## How it is put together
-
-```
-ucode.js              the command: arguments in, Agent out
-src/core/loop.js      the agent loop, the system prompt, the slash commands
-src/core/provider.js  the only file that knows which provider answers
-src/core/account.js   your free-message count and the random id
-src/core/providers.js your own provider: keys, model lists, /key and /model
-src/core/history.js   sessions on disk
-src/core/window.js    folding a long conversation to fit
-src/core/skills.js    loading skills, and deciding which load themselves
-src/core/context.js   the project map and project memory
-src/core/failure.js   one error shape: what, why, what next
-src/core/scope.js     what a request carries: build scope, design direction, edit rules
-src/core/genericcheck.js  the check for a generated-looking design
-src/core/lessons.js   mistakes counted across sessions, warned about up front
-src/core/snapshot.js  the project before every turn, for /undo
-src/core/settings.js  permissions, always-allow, hooks, project trust
-src/core/mcp.js       the MCP client: stdio and HTTP servers, no SDK
-src/core/headless.js  ucode -p: one job, no keyboard
-src/tools/            the twenty-one tools, plus their shared plumbing
-src/ui/screen.js      the full-screen interface
-src/ui/plain.js       the same interface for when there is no terminal
-src/ui/theme.js       colour, boxes, and the string maths behind both
-```
-
-Everything above `provider.js` speaks one small provider-neutral message
-format. Moving to another host means rewriting that one file.
-
-Every failure carries three things — what was attempted, what failed, and what
-to do next — so no screen ever has to fall back on a stack trace. Tool failures
-are handed to the model as text instead, which is why they read like
-instructions.
+A project's own `.env` cannot change ucode's settings.
 
 ## Development
 
@@ -666,19 +284,15 @@ instructions.
 git clone https://github.com/omdixit23/ucode-agent
 cd ucode-agent
 npm install
-npm link      # puts `ucode` on PATH, pointing at this checkout
-npm test
+npm link      # makes `ucode` run this copy
+npm test      # no network needed
 ```
 
-`npm link` matters while developing: it symlinks the global command to your
-working copy, so an edit is live on the next launch. Running
-`npm i -g @omdixit23/ucode` replaces that with a frozen copy from the registry and
-your edits stop taking effect.
+The agent is in `src/core/loop.js`, everything about AI services in `src/core/provider.js`, the tools in `src/tools/` and the screen in
+`src/ui/`. `test/evals/race.js` gives ucode and other agents the same 24 jobs on the same AI and checks the results; its scores,
+lost ones included, are in `test/evals/results/`.
 
-The tests need no network and no framework — `node test/run.js` runs them all.
-
-Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) (sign off
-with `git commit -s`).
+Had the old `ucode-agent` package? Remove it first (`npm rm -g ucode-agent`); both install the `ucode` command.
 
 ## Licence
 

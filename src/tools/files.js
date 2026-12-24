@@ -9,16 +9,18 @@
  */
 
 import { promises as fs, existsSync } from 'node:fs';
-import { remember } from '../core/undo.js';
+import { remember, settle } from '../core/undo.js';
 import path from 'node:path';
 import { ToolFailure } from '../core/failure.js';
+import { contextLimit } from '../core/provider.js';
 import {
-  resolveIn, guard, result, fsFailure, looksBinary, toLines, bytes,
+  resolveIn, guard, result, fsFailure, toLines, bytes,
   changedRegion, renderDiff, renderNewFile, READ_LINES, MAX_FILE_OUTPUT,
   noteFile, writeTracked, assertUnchanged, getRoot,
 } from './shared.js';
 import { packageJsonWritten } from './shell.js';
 import { fuzzyReplace } from './fuzzy.js';
+import { decode, encode, inStyleOf, eachLine, readText } from './textfile.js';
 import { parse as parseSource } from '@babel/parser';
 
 /**
@@ -39,6 +41,70 @@ async function lookalikes(target) {
   } catch {
     return [];
   }
+}
+
+/** One read fills at most about a quarter of the model's window (3 characters a token): a small window is not overrun by one file. */
+const readRoom = () => Math.min(MAX_FILE_OUTPUT, Math.floor(contextLimit() * 0.75));
+
+/** How many of these lines fit in that room (at least one): the read says where to carry on from. */
+function fitLines(rows, room) {
+  let used = 0;
+  let n = 0;
+  for (const l of rows) {
+    used += l.length + 8;
+    if (n && used > room) break;
+    n++;
+  }
+  return n;
+}
+
+/** Files past this size are read a range of lines at a time, never whole. */
+const HUGE = Number(process.env.UCODE_HUGE_BYTES) || 64 * 1024 * 1024;
+
+/** Lines `from` .. `from + count - 1` of a file too big to hold in memory. */
+async function readRange(target, stat, from, count, attempted) {
+  const head = Buffer.alloc(65_536);
+  const fh = await fs.open(target.abs, 'r').catch((err) => { throw fsFailure(err, attempted, target.show); });
+  const got = await fh.read(head, 0, head.length, 0).finally(() => fh.close());
+  let cut = got.bytesRead;
+  if (cut === head.length) { // the 64 KB may end in the middle of a letter: stop before it
+    let i = cut - 1;
+    while (i > cut - 4 && (head[i] & 0xC0) === 0x80) i--;
+    const need = head[i] >= 0xF0 ? 4 : head[i] >= 0xE0 ? 3 : head[i] >= 0xC0 ? 2 : 1;
+    if (i + need > cut) cut = i;
+  }
+  const kind = decode(head.subarray(0, cut));
+  if (!kind || kind.meta.enc !== 'utf8') {
+    throw new ToolFailure({
+      kind: 'binary', attempted,
+      failed: `${target.show} is ${kind ? 'a very large file in an encoding ucode cannot read in parts' : 'a binary file'} (${bytes(stat.size)}).`,
+      fix: 'Look at part of it with run_command, for example head, tail or a tool built for the format.',
+    });
+  }
+  let rows = [];
+  const end = from + count - 1;
+  const r = await eachLine(target.abs, (line, n) => {
+    if (n >= from) rows.push(line);
+    return n < end;
+  }, { maxMs: 30_000 });
+  if (!rows.length) {
+    throw new ToolFailure({
+      kind: 'bad_args', attempted,
+      failed: r.stopped ? `could not reach line ${from} of this ${bytes(stat.size)} file within 30 seconds.` : `offset ${from} is past the end of the file, which has ${r.lines} lines.`,
+      fix: r.stopped ? 'Ask for an earlier range, or use run_command with tail.' : `Read again with an offset between 1 and ${r.lines}.`,
+    });
+  }
+  const room = readRoom();
+  const fits = fitLines(rows, room);
+  const trimmed = fits < rows.length;
+  rows = rows.slice(0, fits);
+  const last = from + rows.length - 1;
+  const width = String(last).length;
+  const body = rows.map((line, i) => `${String(from + i).padStart(width)} | ${line}`).join('\n');
+  const more = (r.stopped && rows.length === count) || trimmed
+    ? `\n\n[lines ${from}-${last}. This file is ${bytes(stat.size)}, so it is read in parts: continue with offset=${last + 1}. To find something in it, use grep.]`
+    : '';
+  return result(body + more, `lines ${from}-${last} of a ${bytes(stat.size)} file`, room);
 }
 
 export async function readFile({ path: p, offset = 1, limit = READ_LINES }) {
@@ -67,6 +133,12 @@ export async function readFile({ path: p, offset = 1, limit = READ_LINES }) {
     });
   }
 
+  const from = Math.max(1, Math.floor(Number(offset) || 1));
+  const count = Math.max(1, Math.floor(Number(limit) || READ_LINES));
+
+  // A file this big is never read into memory whole: only the lines asked for are.
+  if (stat.size > HUGE) return readRange(target, stat, from, count, attempted);
+
   let buf;
   try {
     buf = await fs.readFile(target.abs);
@@ -74,7 +146,8 @@ export async function readFile({ path: p, offset = 1, limit = READ_LINES }) {
     throw fsFailure(err, attempted, target.show);
   }
 
-  if (looksBinary(buf.subarray(0, 8192))) {
+  const got = decode(buf);
+  if (!got) {
     throw new ToolFailure({
       kind: 'binary',
       attempted,
@@ -87,10 +160,10 @@ export async function readFile({ path: p, offset = 1, limit = READ_LINES }) {
   // change apart from somebody else's.
   await noteFile(target.abs);
 
-  const lines = toLines(buf.toString('utf8'));
-  const from = Math.max(1, Math.floor(Number(offset) || 1));
-  const count = Math.max(1, Math.floor(Number(limit) || READ_LINES));
-  const slice = lines.slice(from - 1, from - 1 + count);
+  const lines = toLines(got.text);
+  let slice = lines.slice(from - 1, from - 1 + count);
+  const room = readRoom();
+  slice = slice.slice(0, fitLines(slice, room));
 
   if (slice.length === 0) {
     throw new ToolFailure({
@@ -115,7 +188,7 @@ export async function readFile({ path: p, offset = 1, limit = READ_LINES }) {
   return result(
     body + more,
     more || from > 1 ? `lines ${from}-${last} of ${lines.length}` : `${lines.length} lines`,
-    MAX_FILE_OUTPUT
+    room
   );
 }
 
@@ -374,28 +447,49 @@ export async function readFiles({ paths, limit = READ_LINES }) {
   );
 }
 
+/**
+ * Every write of a file ends here: the way back is kept, the text is turned
+ * into the file's own encoding (or refused) before anything is touched, and
+ * what was left is noted for /undo.
+ */
+async function save(target, text, meta) {
+  const data = encode(text, meta, target.show);
+  await remember(target.abs);
+  await writeTracked(target.abs, data);
+  await settle(target.abs);
+}
+
+/** A file as text, with how it is stored: { text, meta }, or null when there is no such file. */
+async function readExisting(target) {
+  try {
+    return await readText(target.abs, target.show);
+  } catch (err) {
+    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return null;
+    if (err?.code && !err.kind) return null; // unreadable, so treated as new; the write says why if it cannot
+    throw err; // binary
+  }
+}
+
 /** Write one file, returning the rows that show what changed. */
 async function put(target, content, { diffMax = 16 } = {}) {
   const attempted = `writing ${target.show}`;
   if (/\.html?$/i.test(target.abs)) content = withTailwind(content);
 
   // Read what is there before clobbering it, so an overwrite can be shown as
-  // an actual diff rather than as a claim that something changed.
-  let previous = null;
-  try {
-    previous = await fs.readFile(target.abs, 'utf8');
-  } catch {
-    previous = null; // missing, or binary — either way it is treated as new
-  }
+  // an actual diff rather than as a claim that something changed. A binary
+  // file is refused here: overwriting it with text would destroy it.
+  const was = await readExisting(target);
+  const previous = was?.text ?? null;
+  const meta = was?.meta;
+  if (was) content = inStyleOf(content, meta);
 
   if (previous !== null) await assertUnchanged(target.abs, target.show);
 
   try {
     await fs.mkdir(path.dirname(target.abs), { recursive: true });
-    await remember(target.abs);
-    await writeTracked(target.abs, content);
+    await save(target, content, meta);
   } catch (err) {
-    throw fsFailure(err, attempted, target.show);
+    throw err instanceof ToolFailure ? err : fsFailure(err, attempted, target.show);
   }
   written(target, content);
 
@@ -470,11 +564,17 @@ export async function batchWrite({ files }) {
     }
 
     const target = resolveIn(p, 'batch_write');
-    await guard(target, `write ${target.abs}`);
-
-    // Per-file diffs are kept short here; twenty files at sixteen rows each
-    // would bury the reply under three hundred lines of gutter.
-    const written = await put(target, content, { diffMax: 6 });
+    // A refusal half way must say what had already landed, or the model reports all of it done.
+    let written;
+    try {
+      await guard(target, `write ${target.abs}`);
+      // Per-file diffs are kept short here; twenty files at sixteen rows each
+      // would bury the reply under three hundred lines of gutter.
+      written = await put(target, content, { diffMax: 6 });
+    } catch (err) {
+      if (err instanceof ToolFailure && index) err.fix = `${err.fix ? `${err.fix} ` : ''}Already written: ${files.slice(0, index).map((f) => f.path).join(', ')}. Not written: ${files.slice(index).map((f) => f?.path).join(', ')}.`;
+      throw err;
+    }
     if (!written.existed) created++;
     lines.push(written.line + parseNote(target.show, written.problem) + written.note);
     if (written.problem) broken++;
@@ -553,9 +653,9 @@ function replaceOnce(text, { old_string, new_string, replace_all }, { show, atte
   // which it will. Refusing that was a hard failure, and the model answered it
   // by sending the same edit again — the stuck detector carries a special case
   // for exactly this loop. Saying "already done" ends it in one step.
-  if (old_string === new_string) {
-    const found = text.indexOf(old_string);
-    return { text, at: found < 0 ? 1 : toLines(text.slice(0, found)).length, how: '', count: 0 };
+  // Text that is not in the file is a miss like any other: a no-op on nothing is not a success.
+  if (old_string === new_string && text.includes(old_string)) {
+    return { text, at: toLines(text.slice(0, text.indexOf(old_string))).length, how: '', count: 0 };
   }
 
   // Models write \n. A file checked out on Windows is often \r\n, and then an
@@ -617,6 +717,35 @@ function replaceOnce(text, { old_string, new_string, replace_all }, { show, atte
   throw new ToolFailure({ kind: 'no_match', attempted, failed: prefix + failed, fix });
 }
 
+/** How a list of lines is indented: tabs, or this many spaces to a level. */
+function indentStyle(lines) {
+  let tabs = 0;
+  const widths = new Map();
+  for (const l of lines) {
+    if (l[0] === '\t') tabs++;
+    else if (l.startsWith('  ') && l.trim()) {
+      const w = /^ */.exec(l)[0].length;
+      for (const d of [2, 3, 4, 8]) if (w % d === 0) widths.set(d, (widths.get(d) ?? 0) + 1);
+    }
+  }
+  const spaces = [...widths.values()].reduce((a, b) => a + b, 0);
+  if (tabs > 0 && tabs >= spaces / 2) return { tab: true, width: 4 };
+  // The widest unit most indented lines are a multiple of.
+  const best = [8, 4, 3, 2].find((d) => (widths.get(d) ?? 0) >= (widths.get(2) ?? 0) * 0.8 && widths.get(d)) ?? 4;
+  return { tab: false, width: best };
+}
+
+/** A run of leading whitespace written in one style, rewritten in another. */
+function convertIndent(lead, from, to) {
+  if (from.tab === to.tab && (from.tab || from.width === to.width)) return lead;
+  const tabs = (lead.match(/\t/g) ?? []).length;
+  const spaces = lead.length - tabs;
+  // Whole levels become whole levels; leftover spaces are alignment and stay.
+  const levels = tabs + (from.tab ? 0 : Math.floor(spaces / from.width));
+  const extra = from.tab ? spaces : spaces % from.width;
+  return (to.tab ? '\t'.repeat(levels) : ' '.repeat(levels * to.width)) + ' '.repeat(extra);
+}
+
 /**
  * Find old_string by its lines' content alone and swap in new_string, indented
  * the way the file is indented at that spot. Returns { count } when it finds
@@ -650,14 +779,29 @@ function looseReplace(text, oldString, newString) {
 
   const replacement = newString.replace(/\r/g, '').split('\n');
   if (replacement.length > 1 && replacement[replacement.length - 1] === '') replacement.pop();
+  // Indent is carried over in the file's own unit: a model that wrote four
+  // spaces for a level, in a file that uses tabs, gets one tab per level - not
+  // a tab followed by spaces.
+  const fileStyle = indentStyle(lines);
+  const wroteStyle = indentStyle([...want, ...replacement]);
   const reindented = replacement.map((l) => {
     if (!l.trim()) return l.trim();
     const body = l.startsWith(wroteIndent) ? l.slice(wroteIndent.length) : l.replace(/^[ \t]*/, '');
-    return fileIndent + body;
+    const lead = /^[ \t]*/.exec(body)[0];
+    return fileIndent + convertIndent(lead, wroteStyle, fileStyle) + body.slice(lead.length);
   });
 
   const out = [...lines.slice(0, start), ...reindented, ...lines.slice(start + want.length)];
   return { count: 1, text: out.join(eol), at: start + 1 };
+}
+
+/** The text of a file about to be edited, with how it is stored; failures read plainly. */
+async function readForEdit(target, attempted) {
+  try {
+    return await readText(target.abs, target.show);
+  } catch (err) {
+    throw err instanceof ToolFailure ? err : fsFailure(err, attempted, target.show);
+  }
 }
 
 export async function editFile({ path: p, old_string, new_string, replace_all }) {
@@ -665,22 +809,18 @@ export async function editFile({ path: p, old_string, new_string, replace_all })
   const attempted = `editing ${target.show}`;
   await guard(target, `edit ${target.abs}`);
 
-  let original;
-  try {
-    original = await fs.readFile(target.abs, 'utf8');
-  } catch (err) {
-    throw fsFailure(err, attempted, target.show);
-  }
+  const { text: original, meta } = await readForEdit(target, attempted);
 
   const { text, at, how, count } = replaceOnce(original, { old_string, new_string, replace_all }, {
     show: target.show, attempted,
   });
 
+  if (count === 0) return result(`Already as wanted: that text is in ${target.show} at line ${at}, so nothing changed.`, `no change at line ${at}`);
+
   try {
-    await remember(target.abs);
-    await writeTracked(target.abs, text);
+    await save(target, text, meta);
   } catch (err) {
-    throw fsFailure(err, attempted, target.show);
+    throw err instanceof ToolFailure ? err : fsFailure(err, attempted, target.show);
   }
   written(target, text);
 
@@ -729,12 +869,7 @@ export async function multiEdit({ path: p, edits }) {
 
   await guard(target, `edit ${target.abs}`);
 
-  let original;
-  try {
-    original = await fs.readFile(target.abs, 'utf8');
-  } catch (err) {
-    throw fsFailure(err, attempted, target.show);
-  }
+  const { text: original, meta } = await readForEdit(target, attempted);
 
   let text = original;
   const diff = [];
@@ -755,10 +890,9 @@ export async function multiEdit({ path: p, edits }) {
   }
 
   try {
-    await remember(target.abs);
-    await writeTracked(target.abs, text);
+    await save(target, text, meta);
   } catch (err) {
-    throw fsFailure(err, attempted, target.show);
+    throw err instanceof ToolFailure ? err : fsFailure(err, attempted, target.show);
   }
   written(target, text);
 
@@ -797,19 +931,23 @@ export async function editFiles({ files }) {
 
   const planned = [];
   const seen = new Set();
+  // Windows and macOS read "App.js" and "app.js" as one file; two entries for it
+  // would each be planned against the original and the second would undo the first.
+  const caseless = process.platform === 'win32' || process.platform === 'darwin';
 
   for (const [i, entry] of files.entries()) {
     const target = resolveIn(entry?.path, 'edit_files');
     const attempted = `editing ${target.show}`;
 
-    if (seen.has(target.abs)) {
+    const key = caseless ? target.abs.toLowerCase() : target.abs;
+    if (seen.has(key)) {
       throw new ToolFailure({
         kind: 'bad_args', attempted,
         failed: `${target.show} is listed twice.`,
         fix: 'List each file once, with all of its edits together. Nothing was written.',
       });
     }
-    seen.add(target.abs);
+    seen.add(key);
 
     if (!Array.isArray(entry.edits) || entry.edits.length === 0) {
       throw new ToolFailure({
@@ -821,12 +959,7 @@ export async function editFiles({ files }) {
 
     await guard(target, `edit ${target.abs}`);
 
-    let original;
-    try {
-      original = await fs.readFile(target.abs, 'utf8');
-    } catch (err) {
-      throw fsFailure(err, attempted, target.show);
-    }
+    const { text: original, meta, buf } = await readForEdit(target, attempted);
 
     let text = original;
     const diff = [`~${target.show}`];
@@ -839,18 +972,34 @@ export async function editFiles({ files }) {
       diff.push(...renderDiff(changedRegion(edit.old_string, edit.new_string), { offset: applied.at - 1, max: 6 }));
       text = applied.text;
     }
-    planned.push({ target, text, diff, count: entry.edits.length });
+    planned.push({ target, text, diff, meta, buf, count: entry.edits.length });
   }
 
-  for (const { target, text } of planned) {
+  // Every file's new bytes are made before the first is written, so a character
+  // a file cannot hold is found while nothing has changed. If a write still
+  // fails part way (a locked file, a full disk), the ones already written are
+  // put back: either every file changes or none does.
+  for (const p of planned) p.data = encode(p.text, p.meta, p.target.show);
+  const done = [];
+  for (const p of planned) {
     try {
-      await remember(target.abs);
-    await writeTracked(target.abs, text);
+      await remember(p.target.abs);
+      await writeTracked(p.target.abs, p.data);
+      await settle(p.target.abs);
+      done.push(p);
     } catch (err) {
-      throw fsFailure(err, `editing ${target.show}`, target.show);
+      const back = [];
+      for (const d of [p, ...done.reverse()]) {
+        try { await writeTracked(d.target.abs, d.buf); } catch { back.push(d.target.show); }
+      }
+      const failure = fsFailure(err, `editing ${p.target.show}`, p.target.show);
+      failure.failed += back.length
+        ? ` Nothing else was changed, but ${back.join(', ')} could not be put back as it was: check it.`
+        : ' Every file was put back as it was, so nothing changed.';
+      throw failure;
     }
-    written(target, text);
   }
+  for (const { target, text } of planned) written(target, text);
 
   const edits = planned.reduce((n, p) => n + p.count, 0);
   const out = result(

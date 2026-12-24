@@ -8,11 +8,14 @@
  * the tools are built out of.
  */
 
-import { promises as fs } from 'node:fs';
+import { promises as fs, realpathSync, lstatSync, readlinkSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import os from 'node:os';
 import { ToolFailure, Declined } from '../core/failure.js';
 import { isAllowed, commandKey } from '../core/settings.js';
+import { commandRisk } from './risk.js';
 
 /**
  * How much of a result the model may see.
@@ -43,13 +46,18 @@ export const SKIP = new Set([
 
 let root = process.cwd();
 
+/** A helper works in its own copy of the project: its calls, and only its calls, see that folder as the root. */
+const scope = new AsyncLocalStorage();
+export const runInRoot = (dir, fn) => scope.run(path.resolve(dir), fn);
+const here = () => scope.getStore() ?? root;
+
 export function setRoot(dir) {
   root = path.resolve(dir);
   return root;
 }
 
 export function getRoot() {
-  return root;
+  return here();
 }
 
 // ---------------------------------------------------------------------------
@@ -80,14 +88,30 @@ export function setPolicy(next) {
 export const allowedNow = (subject) => isAllowed(policy.allow, subject);
 
 /**
+ * What always asks, whatever the settings say: leaving the project, something
+ * that cannot be taken back, and running code a project brought. Everything
+ * else (the `command`, `write` and `mcp` kinds) is normal work in the
+ * project and only asks when "commands": "ask" is set.
+ */
+const ALWAYS_ASK = new Set(['outside', 'danger', 'trust']);
+
+/** Folders the user said "always" to for the rest of this session. */
+const sessionDirs = new Set();
+const dirKey = (d) => (process.platform === 'win32' ? path.resolve(d).toLowerCase() : path.resolve(d));
+const inSessionDir = (abs) => [...sessionDirs].some((d) => {
+  const rel = path.relative(d, dirKey(abs));
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+});
+export const forgetSessionDirs = () => sessionDirs.clear();
+
+/**
  * Ask before acting. `always` names what an "always" answer allows from then
- * on: a command's first words, or "mcp:tool". Callers check allowedNow()
- * against the whole command first — the entry is only what gets saved.
+ * on: a command's first words, or "mcp:tool" (saved), or - for an 'outside'
+ * question - the folder, which is allowed until ucode closes and not saved.
+ * Callers check allowedNow() against the whole command first.
  */
 export async function confirm(action, detail, risk = 'write', always = null) {
-  // Full auto, like opencode's "permission": "allow". Only running a folder's
-  // own code (its plugins) still asks; "commands": "ask" brings prompts back.
-  if (!policy.askCommands && risk !== 'trust') return;
+  if (!policy.askCommands && !ALWAYS_ASK.has(risk)) return;
   if (!asker) {
     throw new ToolFailure({
       kind: 'cannot_ask',
@@ -98,11 +122,19 @@ export async function confirm(action, detail, risk = 'write', always = null) {
   }
   const answer = await asker({ action, detail, risk, always });
   if (answer === 'always' && always) {
+    if (risk === 'outside') { sessionDirs.add(dirKey(always)); return; }
     policy = { ...policy, allow: [...policy.allow, always] };
     await Promise.resolve(policy.onAlways?.(always)).catch(() => {});
     return;
   }
   if (!answer) throw new Declined(action);
+}
+
+/** Leaving the project for a folder: asked once, and "always" lasts the session for that folder (never a drive or a home folder). */
+export async function askOutside(action, detail, dir) {
+  if (inSessionDir(dir)) return;
+  const wide = path.parse(dir).root === dir || within(os.homedir(), dir);
+  await confirm(action, detail, 'outside', wide ? null : dir);
 }
 
 /** A command about to run, put to the user first when they asked for that. */
@@ -135,62 +167,27 @@ export function setRequest(text) {
 export const requestText = () => request;
 
 /**
- * What full auto still never does: wipe a home folder or drive, force-push,
- * format a disk, or run a downloaded script the user did not name. Checked
- * per piece of a chained command, with $HOME and its spellings made `~`.
+ * The stop signal of this turn (Esc). Set by the screen when a turn starts,
+ * read by the tools that can run long, so Esc ends a command and everything
+ * it started instead of waiting for it to finish.
  */
-const HOME_VARS = /\$\{?HOME\}?|\$env:USERPROFILE|%USERPROFILE%/gi;
-const DOWNLOAD = /\b(?:curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod|DownloadString)\b/i;
-const RUNNER = /^(?:sudo\s+(?:-\S+\s+)*)?(?:\S*[\\/])?(?:(?:ba|z|da|k|fi)?sh|python\d*|perl|ruby|node|iex|Invoke-Expression|pwsh|powershell)\b/i;
-
-/** A drive or filesystem root, a home folder, or (after `cd` to one) everything in it. */
-function wideTarget(arg, inWide) {
-  if (inWide && /^["']?(?:\*|\.|\.[\\/]\*)["']?$/.test(arg)) return true;
-  const home = os.homedir().replace(/\\/g, '/').toLowerCase();
-  const a = arg.replace(/^["']|["']$/g, '').replace(/\\/g, '/').toLowerCase().replace(/\/(?:\*|\.)?$/, '') || '/';
-  return a === '/' || a === '/*' || a === '~' || a === home || /^[a-z]:$/.test(a) ||
-    /^(?:\/home|\/users|[a-z]:\/users|\/etc|\/usr|\/bin|\/boot|\/var|[a-z]:\/windows)$/.test(a);
+let signal = null;
+export function setSignal(next) {
+  signal = next ?? null;
 }
+export const turnSignal = () => signal;
 
+/**
+ * What a command would do that should never happen by accident. Two levels
+ * (see risk.js): `refuse` is never run, `ask` is put to the user first.
+ * A guard against accidents, not a sandbox: it reads the command text.
+ */
+export const commandCheck = (command, cwd) => commandRisk(command, { root: here(), cwd: cwd ?? here(), request });
+
+/** Why a command is never run, or null. (What only needs a yes is commandCheck's `ask`.) */
 export function neverRun(command) {
-  const c = String(command).replace(HOME_VARS, '~');
-  const url = c.match(/https?:\/\/[^\s'"|)]+/)?.[0];
-  const named = Boolean(url && request.includes(url));
-  let inWide = false;
-  for (const piece of c.split(/\s*(?:&&|\|\||;|\r?\n)\s*/)) {
-    if (!named && DOWNLOAD.test(piece)) {
-      const piped = piece.split('|').slice(1).some((p) => RUNNER.test(p.trim()));
-      const inline = /(?:<\(|\$\(|`)\s*(?:curl|wget)\b/i.test(piece) && RUNNER.test(piece);
-      if (piped || inline || /\b(?:iex|Invoke-Expression)\b/i.test(piece)) return 'runs a downloaded script';
-    }
-    // Every place a command can start: after a pipe, &, bracket or then/do,
-    // and inside a wrapper such as bash -c "…", cmd /c, xargs or env.
-    for (const sub of piece.split(/[|&(){}]|\b(?:then|do|else)\b/)) {
-      const why = checkOne(sub, inWide);
-      if (why === 'cd-wide') inWide = true;
-      else if (why === 'cd') inWide = false;
-      else if (why) return why;
-    }
-  }
-  return null;
-}
-
-const WRAPPER = /^(?:(?:sudo|xargs|env|time|nohup|exec|command|start)\s+(?:-\S+\s+)*|(?:\S*[\\/])?(?:ba|z|da)?sh\s+(?:-\S+\s+)*-c\s+|(?:cmd(?:\.exe)?)\s+\/[ck]\s+|(?:powershell|pwsh)(?:\.exe)?\s+(?:-\S+\s+)*?-(?:c|command)\s+)["']?/i;
-
-/** One simple command: its reason to be blocked, 'cd'/'cd-wide' for a cd, or null. */
-function checkOne(sub, inWide) {
-    let seg = sub.trim();
-    for (let prev = ''; prev !== seg;) { prev = seg; seg = seg.replace(WRAPPER, '').trim(); }
-    const words = seg.split(/\s+/);
-    const cmd = (words[0] ?? '').toLowerCase();
-    const args = words.slice(1).filter((w) => !/^-|^\/[a-z]$/i.test(w));
-    if (/^(?:cd|set-location|sl|chdir|pushd)$/.test(cmd)) return wideTarget(args[0] ?? '~', false) ? 'cd-wide' : 'cd';
-    if (/^(?:rm|remove-item|ri|rd|rmdir|del|erase)$/.test(cmd) && args.some((w) => wideTarget(w, inWide))) return 'deletes a home folder or a whole drive';
-    if (cmd === 'find' && wideTarget(words[1] ?? '.', inWide) && /\s-(?:delete\b|exec\s+rm\b)/.test(seg)) return 'deletes a home folder or a whole drive';
-    const push = seg.match(/\bgit\b.*?\bpush\b(.*)/i);
-    if (push && /\s(?:--force(?:-with-lease|-if-includes)?\b|-[a-z]*f[a-z]*\b|\+\S)/i.test(` ${push[1]}`)) return 'force-pushes over the remote history';
-    if (/^(?:mkfs\S*|diskpart|format-volume|clear-disk|initialize-disk)$/.test(cmd) || /^format\s+[a-z]:/i.test(seg) || (cmd === 'dd' && /\sof=\/dev\//.test(seg))) return 'formats a disk';
-  return null;
+  const r = commandCheck(command);
+  return r?.level === 'refuse' ? r.why : null;
 }
 
 /** "plain html", "vanilla js", "simple static page". */
@@ -229,6 +226,32 @@ export function namedPage() {
 // Paths
 // ---------------------------------------------------------------------------
 
+/**
+ * Where a path really is: links and junctions followed, as far as the path
+ * exists. A file that is not there yet is its nearest existing folder plus
+ * the rest, so a new file inside a link that points out is seen as out.
+ */
+function realPath(abs) {
+  const rest = [];
+  for (let at = abs, hops = 0; ;) {
+    try { return path.join(realpathSync.native(at), ...rest.reverse()); } catch {
+      // A link whose target is not there (yet) is still a link: writing to it
+      // creates the target, wherever that is. Follow it instead of stopping at it.
+      try {
+        if (hops++ < 40 && lstatSync(at).isSymbolicLink()) { at = path.resolve(path.dirname(at), readlinkSync(at)); continue; }
+      } catch { /* not a link */ }
+      const up = path.dirname(at);
+      if (up === at) return abs;
+      rest.push(path.basename(at));
+      at = up;
+    }
+  }
+}
+const within = (child, base) => {
+  const rel = path.relative(base, child);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+};
+
 export function resolveIn(input, tool, argName = 'path') {
   if (typeof input !== 'string' || !input.trim()) {
     throw new ToolFailure({
@@ -238,33 +261,63 @@ export function resolveIn(input, tool, argName = 'path') {
       fix: `Call ${tool} again with ${argName} set to a path relative to the project root.`,
     });
   }
+  const root = here();
   const abs = path.resolve(root, input.trim());
+  // Compared as they really are on disk, so a link inside the project that
+  // leads out is outside, and a project that itself sits behind a link (or
+  // macOS's /private/tmp) is still its own inside.
+  const real = realPath(abs);
+  const inside = within(real, realPath(root));
   const rel = path.relative(root, abs);
-  const inside = rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
   return {
     abs,
+    real,
     inside,
     // Short when it is in the project, fully spelled out when it is not — the
     // display string is also the warning.
-    show: inside ? (rel === '' ? '.' : rel.split(path.sep).join('/')) : abs,
+    show: inside ? (rel === '' ? '.' : rel.split(path.sep).join('/')) : (within(abs, root) ? real : abs),
   };
 }
 
-/** Reaching outside the folder ucode was started in always needs a yes. */
+/** ucode's own files: what it saved for the model to read, and its skills. */
+const OWN_READS = () => [
+  path.join(os.tmpdir(), 'ucode-logs'),
+  path.join(os.homedir(), '.ucode', 'skills'),
+  fileURLToPath(new URL('../../skills', import.meta.url)),
+];
+
+/** Reaching outside the project folder always needs a yes; so does anything that runs on every start. */
 export async function guard(target, action) {
-  // ucode's own settings and add-ons, and shell start-up files, run code on
-  // every launch: changing one always asks, full auto or not, even from ~.
-  const risk = /^(?:read|list|search) /.test(action) || !startsCode(target.abs) ? 'outside' : 'trust';
+  const reads = /^(?:read|list|search) /.test(action);
+  // ucode's own temp, log and skill files are no one else's business.
+  if (reads && OWN_READS().some((d) => within(target.real ?? target.abs, d) || within(target.abs, d))) return;
+  // ucode's own settings and add-ons, shell start-up files, keys and git hooks
+  // run code or hold secrets: changing one asks, even from inside the project.
+  const risk = reads || !(startsCode(target.abs) || startsCode(target.real ?? target.abs)) ? 'outside' : 'trust';
   if (target.inside && risk !== 'trust') return;
-  await confirm(action, `${target.abs}\nThat is outside this session's root (${root}).`, risk);
+  if (risk === 'outside' && inSessionDir(target.real ?? target.abs)) return;
+  // "Always" for a folder lasts this session; never for a drive, a home folder or a file that runs code.
+  const dir = /^(?:list|search|run a command in) /.test(action) ? target.abs : path.dirname(target.abs);
+  const wide = path.parse(dir).root === dir || within(os.homedir(), dir);
+  await confirm(action, `${target.abs}\nThat is outside this project (${here()}).`, risk, risk === 'outside' && !wide ? dir : null);
 }
 
-/** A file that runs code later, on its own: ~/.ucode, shell profiles, Startup. */
+/**
+ * A file that runs code later, on its own, or holds the keys to something:
+ * ucode's own folder, shell start-up files, ssh and git settings, git hooks,
+ * scheduled jobs, login items.
+ */
 export function startsCode(abs) {
   const p = path.resolve(abs).replace(/\\/g, '/').toLowerCase();
   const home = os.homedir().replace(/\\/g, '/').toLowerCase();
-  return p.startsWith(`${home}/.ucode/`) || p === `${home}/.ucode` ||
-    /\/\.(?:bashrc|zshrc|profile|bash_profile|zprofile|config\/fish)\b/.test(p) ||
+  return p === `${home}/.ucode` || p.startsWith(`${home}/.ucode/`) ||
+    p === `${home}/.ssh` || p.startsWith(`${home}/.ssh/`) ||
+    /\/\.(?:bashrc|bash_profile|bash_login|bash_logout|bash_aliases|zshrc|zshenv|zprofile|zlogin|zlogout|profile|inputrc)$/.test(p) ||
+    // Tool settings that hold tokens or redirect where code comes from: the user's own, not a project's.
+    /^\.(?:gitconfig|npmrc|yarnrc|pypirc|netrc|git-credentials)$/.test(p.startsWith(`${home}/`) ? p.slice(home.length + 1) : '') ||
+    /\/\.config\/(?:fish|git|systemd\/user|autostart)(?:\/|$)/.test(p) ||
+    /\/\.git\/(?:hooks\/|config$|info\/attributes$)/.test(p) ||
+    /\/(?:library\/launch(?:agents|daemons)|etc\/cron[\w.]*|var\/spool\/cron|etc\/systemd|etc\/profile(?:\.d)?|etc\/environment|etc\/sudoers(?:\.d)?)(?:\/|$)/.test(p) ||
     /\/documents\/(?:windows)?powershell\//.test(p) || /\/start menu\/programs\/startup\//.test(p);
 }
 
@@ -555,12 +608,30 @@ export async function noteFile(abs) {
 /**
  * Write a file and stamp it, so the next overwrite knows this change was ours.
  *
+ * Written beside the file and renamed over it, so a write that fails or is cut off (full disk, a kill)
+ * never leaves half a file where a whole one was. Where a rename cannot work - the file is locked or a
+ * link, has other names, or the folder refuses new files - it is written in place instead.
+ *
  * @param {string} abs
  * @param {string} data
  * @param {BufferEncoding} [encoding]
  */
 export async function writeTracked(abs, data, encoding = 'utf8') {
-  await fs.writeFile(abs, data, encoding);
+  const st = await fs.lstat(abs).catch(() => null);
+  const beside = !st || (st.isFile() && st.nlink === 1);
+  const temp = path.join(path.dirname(abs), `.${path.basename(abs)}.${process.pid}-${Date.now().toString(36)}.ucode-tmp`);
+  let done = false;
+  if (beside) {
+    try {
+      await fs.writeFile(temp, data, encoding);
+      if (st) await fs.chmod(temp, st.mode & 0o7777); // an executable script stays executable
+      await fs.rename(temp, abs);
+      done = true;
+    } catch {
+      await fs.rm(temp, { force: true }).catch(() => {});
+    }
+  }
+  if (!done) await fs.writeFile(abs, data, encoding);
   await noteFile(abs);
 }
 
@@ -572,9 +643,9 @@ export function forgetFile(abs) {
 /**
  * Refuse to overwrite a file that somebody else has changed since ucode read it.
  *
- * Only ever fires once per file: the stamp is dropped on the way out, so the
- * model reads the file again — which is what the message tells it to do — and
- * the next attempt writes normally. A file ucode has never seen is not guarded,
+ * It keeps firing until the file is read again — which is what the message tells
+ * the model to do, and what stamps the new time — so a blind second try cannot
+ * overwrite the edit either. A file ucode has never seen is not guarded,
  * because there is nothing to compare it against and a first write is not a
  * clobber.
  */
@@ -592,7 +663,6 @@ export async function assertUnchanged(abs, show) {
   // costs nothing and stops a same-second write reading as someone else's.
   if (Math.abs(now - seen) < 1) return;
 
-  known.delete(stampKey(abs));
   throw new ToolFailure({
     kind: 'changed_on_disk',
     attempted: `overwriting ${show}`,

@@ -46,7 +46,7 @@ export default async function ({ test, section, ok, eq }) {
     // rejects the whole conversation as malformed once one is in it: HTTP 400
     // on every request after the model went quiet, with the window at 0% full.
     const fsp = await import('node:fs/promises');
-    const src = await fsp.readFile('src/core/loop.js', 'utf8');
+    const src = (await import('../env.js')).agentSource();
     const rows = src.split("\n");
     const guards = ['reply.text &&', 'if (reply.text)', 'reply.text?.trim()'];
     const unguarded = rows.filter((l, i) => {

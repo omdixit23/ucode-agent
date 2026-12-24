@@ -11,7 +11,7 @@ import { findSymbol, outline } from './symbols.js';
 import { renameSymbol } from './rename.js';
 import { addBlock, BLOCK_NAMES, PLAIN_BLOCK_NAMES, ALL_BLOCK_NAMES } from './blocks.js';
 import { typeOf } from './types.js';
-import { runCommand, runCommands } from './shell.js';
+import { runCommand, runCommands, backgroundTask, takeEndedNotice } from './shell.js';
 import { webSearch, readUrl } from './web.js';
 import { createApp, normaliseFiles, TEMPLATE_NAMES, TEMPLATE_NOTES } from './scaffold.js';
 import { deploy } from './deploy.js';
@@ -39,7 +39,8 @@ export const lookAtAppTool =   {
       'fields. The first look at an app also brings a designer-style review of the ' +
       'screenshots; later looks re-run only the fast checks. Use it once the dev server is ' +
       'ready, fix what it reports, then look once more to confirm. Screenshots are saved ' +
-      'under .ucode/screenshots.',
+      'in the temp folder, not in the project. Only an app made this session is typed into ' +
+      'and pressed; any other app is looked at only.',
     parameters: {
       type: 'object',
       properties: {
@@ -448,16 +449,33 @@ export const tools = [
       'no keyboard: pass the non-interactive flag to anything that would ask a question. ' +
       'Dev servers (npm run dev, vite, next dev, uvicorn...) are started in the ' +
       'background automatically and the result comes back as soon as the server says ' +
-      'it is ready, with the URL it is listening on - do not start one twice.',
+      'it is ready, with the URL it is listening on - do not start one twice. Any other ' +
+      'long command (a watcher, a slow job) can be started the same way with ' +
+      'background: true; then use background_task to read its output or stop it.',
     parameters: {
       type: 'object',
       properties: {
         command: str('The whole command line.'),
         cwd: str('Directory to run it in. Defaults to the project root.'),
         timeout_ms: int('Kill it after this many milliseconds. Default 120000.'),
-        background: bool('Start it detached and return its PID. For servers.'),
+        background: bool('Start it in the background and come back at once with a task id. For servers and any long command.'),
       },
       required: ['command'],
+    },
+  },
+  {
+    name: 'background_task',
+    description:
+      'Look after commands started with run_command background: true. action "list" shows them, ' +
+      '"read" gives the output printed since you last read it, "stop" ends one and everything it ' +
+      'started. They all stop when ucode closes. A task that ends by itself is reported to you in a ' +
+      'short note on a later result.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'read', 'stop'], description: 'What to do. Default list.' },
+        id: int('The task id from the start result or the list. May be left out when there is only one.'),
+      },
     },
   },
   {
@@ -541,6 +559,7 @@ const run = {
   type_of: typeOf,
   run_command: runCommand,
   run_commands: runCommands,
+  background_task: backgroundTask,
   web_search: webSearch,
   read_url: (args) => readUrl(args),
   /**
@@ -663,7 +682,12 @@ export async function runTool(name, args = {}, opts = {}) {
     });
   }
 
-  return impl(args, opts);
+  const out = await impl(args, opts);
+  // A background task that ended since the model last heard: one line of fact, riding on whatever comes back next.
+  // The lead's, not a worker's: a worker would use it up, and the lead would never hear.
+  const ended = name === 'background_task' || opts.worker ? '' : takeEndedNotice();
+  if (ended && typeof out?.content === 'string') out.content += `\n\n${ended}`;
+  return out;
 }
 
 /**
@@ -716,6 +740,8 @@ export function describe(name, args = {}) {
       return `Running ${clip(args.command, 70)}${args.background ? ' in the background' : ''}`;
     case 'run_commands':
       return `Running ${args.commands?.length ?? 0} commands together`;
+    case 'background_task':
+      return args.action === 'stop' ? 'Stopping a background task' : args.action === 'read' ? 'Reading a background task' : 'Listing background tasks';
     case 'deploy':
       return `Deploying ${clip(args.folder || '.', 30)} to Vercel`;
     case 'create_app': {

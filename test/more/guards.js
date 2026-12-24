@@ -55,14 +55,19 @@ export default async function ({ test, section, ok, eq, sandbox }) {
     eq(await fs.readFile(file, 'utf8'), 'theirs', 'their edit must survive');
   });
 
-  await test('the next attempt writes, so nothing is stuck', async () => {
+  await test('a second blind write is refused too; after a fresh read it writes, so nothing is stuck', async () => {
     const dir = await make('write-retry');
     setRoot(dir);
     const file = path.join(dir, 'a.txt');
     await writeFile({ path: 'a.txt', content: 'ours' });
     await fs.writeFile(file, 'theirs', 'utf8');
     touchLater(file);
-    try { await writeFile({ path: 'a.txt', content: 'mine' }); } catch { /* the one refusal */ }
+    try { await writeFile({ path: 'a.txt', content: 'mine' }); } catch { /* the first refusal */ }
+    let again = null;
+    try { await writeFile({ path: 'a.txt', content: 'mine again' }); } catch (err) { again = err; }
+    eq(again?.kind, 'changed_on_disk', 'trying again without reading must not overwrite their edit');
+    eq(await fs.readFile(file, 'utf8'), 'theirs');
+    await readFile({ path: 'a.txt' });
     await writeFile({ path: 'a.txt', content: 'merged' });
     eq(await fs.readFile(file, 'utf8'), 'merged');
   });

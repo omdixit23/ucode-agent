@@ -8,10 +8,7 @@
  * after itself. Nothing here makes a network call.
  */
 
-// Nothing a test does may land in the real ~/.ucode.
-process.env.UCODE_SNAPSHOTS = '0';
-process.env.UCODE_LESSONS = '0';
-process.env.UCODE_RPM = '0';
+import './env.js'; // first: a clean home, before ucode's files load
 
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
@@ -46,11 +43,17 @@ let passed = 0;
 const failures = [];
 let group = '';
 
+// `node test/run.js core` or `node test/run.js speed popups` runs only those
+// parts, so they can go side by side. No names: everything.
+const only = new Set(process.argv.slice(2));
+let part = 'core';
+
 function section(name) {
   group = name;
 }
 
 function test(name, fn) {
+  if (only.size && !only.has(part)) return Promise.resolve();
   try {
     const out = fn();
     if (out instanceof Promise) {
@@ -1636,6 +1639,18 @@ await test('a plain page is opened when only its script changed', async () => {
   eq(notes.length, 0);
 });
 
+/** read_file the way a turn does it: the call and its result stay in the conversation. */
+const reader = (agent, file) => {
+  let n = 0;
+  return async (args) => {
+    const call = { id: `r${n++}`, name: 'read_file', args: { path: file, ...args } };
+    agent.working.push({ role: 'assistant', content: '', toolCalls: [call] });
+    const out = await agent.dispatch(call);
+    agent.working.push({ role: 'tool', toolCallId: call.id, content: out.content });
+    return out;
+  };
+};
+
 await test('re-reads are counted per page, and a write starts the count again', async () => {
   const { Agent } = await import('../src/core/loop.js');
   const agent = new Agent({ cwd: sandbox });
@@ -1644,7 +1659,7 @@ await test('re-reads are counted per page, and a write starts the count again', 
   agent.reads = new Map();
   // Past the size that is sent whole, so it is read a page at a time.
   await write('pages.js', Array.from({ length: 1600 }, (_, i) => `const v${i} = ${i};`).join('\n'));
-  const read = (args) => agent.dispatch({ id: 'r', name: 'read_file', args: { path: 'pages.js', ...args } });
+  const read = reader(agent, 'pages.js');
   await read({});
   await read({});
   ok((await read({})).summary.includes('unchanged'), 'the third read of the same page is refused');
@@ -1690,10 +1705,12 @@ await test('a file that fits is read whole once, and not again until it changes'
   agent.offering = new Set(['read_file']);
   agent.reads = new Map();
   await write('whole.js', Array.from({ length: 300 }, (_, i) => `const w${i} = ${i};`).join('\n'));
-  const read = (args) => agent.dispatch({ id: 'w', name: 'read_file', args: { path: 'whole.js', ...args } });
+  const read = reader(agent, 'whole.js');
   const first = await read({ offset: 120, limit: 20 });
   ok(first.content.includes('const w0 = 0;') && first.content.includes('const w299 = 299;'), 'a slice of a small file comes back whole');
   ok((await read({ offset: 200, limit: 10 })).summary.includes('already read in full'), 'and it is not sent a second time');
+  agent.working = [];
+  ok((await read({})).content.includes('const w299'), 'folded out of the conversation, it is sent again');
   agent.forgetReads('whole.js');
   ok((await read({})).content.includes('const w299'), 'after a write it is read again');
 
@@ -1777,6 +1794,14 @@ const onOtherServer = (fn) => {
     if (was === undefined) delete process.env.UCODE_BASE_URL; else process.env.UCODE_BASE_URL = was;
   }
 };
+
+await test('an allowance that ran out is said at once and never waited on; a per-minute limit in the same words is', () => {
+  const f = explain({ status: 429, message: '429', error: { message: "You've used this period's free allowance. Your next rolling 7-day period starts on 29 Dec 2026 at 04:45 UTC.", type: 'free_tier_limit_reached', code: 'free_tier_limit_reached' } });
+  ok(f.detail.daily);
+  ok(/used up/.test(f.failed) && /29 Dec 2026 at 04:45 UTC/.test(f.fix), f.fix);
+  const g = explain({ status: 429, message: '429', error: { message: 'You exceeded your current quota, please check your plan. Please retry in 36s.' } });
+  ok(!g.detail.daily && g.detail.retryAfter > 0, 'seconds to wait: waited out');
+});
 
 await test('a daily cap is not something to wait out', () => {
   const err = Object.assign(new Error('Rate limit exceeded: requests per day'), { status: 429 });
@@ -1971,8 +1996,11 @@ await test('byte sizes are readable', () => {
 const moreDir = path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), 'more');
 const suites = (await fs.readdir(moreDir).catch(() => [])).filter((f) => f.endsWith('.js')).sort();
 for (const file of suites) {
+  part = file.slice(0, -3);
+  if (only.size && !only.has(part)) continue;
   const suite = await import(pathToFileURL(path.join(moreDir, file)).href);
   await suite.default({ test, section, ok, eq, throws, tmp, sandbox, fakeHome, write, read });
+  setRoot(sandbox); // a part that worked elsewhere must not move the next one
 }
 
 // ---------------------------------------------------------------------------

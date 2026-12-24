@@ -44,6 +44,8 @@ async function loadTypeScript(projectDir) {
       const mod = await import(pathToFileURL(entry).href);
       return mod.default ?? mod;
     }
+    // Installed, but without the JavaScript API (the native compiler): nothing to ask.
+    if (existsSync(path.join(dir, 'node_modules', 'typescript', 'package.json'))) return 'no-api';
     const up = path.dirname(dir);
     if (up === dir) return null;
     dir = up;
@@ -63,9 +65,11 @@ async function serviceFor(projectDir) {
 
   const ts = await loadTypeScript(projectDir);
   if (!ts) return null;
+  if (ts === 'no-api') throw new Error('this project\'s TypeScript has no API this tool can ask');
 
   const configPath = path.join(projectDir, 'tsconfig.json');
   const read = ts.readConfigFile(configPath, ts.sys.readFile);
+  if (read.error) throw new Error(`tsconfig.json: ${ts.flattenDiagnosticMessageText(read.error.messageText, ' ')}`);
   const parsed = ts.parseJsonConfigFileContent(read.config ?? {}, ts.sys, projectDir);
 
   const versions = new Map();
@@ -113,11 +117,34 @@ export function offsetOf(text, symbol, line) {
     Math.abs(at - lineStart) < Math.abs(best - lineStart) ? at : best, hits[0]);
 }
 
+/** A thrown error as one plain sentence a person (or the model) can act on. */
+function plainReason(err) {
+  const first = String(err?.message ?? err).split('\n')[0].trim();
+  if (err?.code === 'ENOENT') return 'a file it needs is missing';
+  if (err?.code === 'ERR_MODULE_NOT_FOUND' || /Cannot find (?:module|package)/i.test(first)) return 'the project\'s TypeScript could not be loaded';
+  if (/tsconfig|config/i.test(first)) return `the tsconfig.json could not be read (${first.slice(0, 120)})`;
+  return first.slice(0, 160) || 'an unknown problem';
+}
+
 /**
  * What TypeScript says a name is: its exact type or signature, the docs
- * written on it, and where it is defined.
+ * written on it, and where it is defined. A failure inside TypeScript is
+ * said in a sentence, never as a stack of internals.
  */
-export async function typeOf({ path: p, symbol, line }) {
+export async function typeOf(args) {
+  try {
+    return await typeOfUnsafe(args);
+  } catch (err) {
+    if (err?.kind) throw err;              // ucode's own refusals (outside the project, bad arguments) pass through
+    return result(
+      `Could not get the type of ${String(args?.symbol ?? 'that').trim() || 'that'}: ${plainReason(err)}. ` +
+      'Read the file instead, or run the project\'s own type check with run_command.',
+      'could not get the type'
+    );
+  }
+}
+
+async function typeOfUnsafe({ path: p, symbol, line }) {
   const wanted = String(symbol ?? '').trim();
   if (!wanted) return result('Pass the name of something in the file to ask about.', 'nothing to ask about');
 

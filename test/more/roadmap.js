@@ -5,7 +5,7 @@ import { hueOf, purpleGradient, genericLook } from '../../src/core/genericcheck.
 import { kindsIn, noteMistakes, lessonsText } from '../../src/core/lessons.js';
 import { withScope, SCOPE_NOTE, EDIT_NOTE, DIRECTIONS, directionNote } from '../../src/core/scope.js';
 import { withoutStock, trimAnswer } from '../../src/ui/theme.js';
-import { commandKey, isAllowed, loadSettings, runHook } from '../../src/core/settings.js';
+import { allowProject, commandKey, isAllowed, loadSettings, runHook } from '../../src/core/settings.js';
 import { paceDelay, rpmFor } from '../../src/core/provider.js';
 import { cleanSchema, toolName, McpHub, resultText } from '../../src/core/mcp.js';
 import { loadCommands, expandCommand } from '../../src/core/commands.js';
@@ -93,7 +93,9 @@ export default async function ({ test, section, ok, eq, tmp }) {
     await fs.writeFile(path.join(dir, '.ucode', 'settings.json'), JSON.stringify({ commands: 'ask', allow: ['npm test'], hooks: { afterEdit: 'echo hi' } }));
     const s = await loadSettings(dir, { userFile: path.join(tmp, 'none.json') });
     eq(s.commands, 'ask');
-    eq(s.allow, ['npm test']);
+    // A project's own allow list waits for the user's yes (A4): it is kept apart until then.
+    eq(s.allow, []);
+    eq(s.projectAllow, ['npm test']);
     eq(s.projectHooks.afterEdit, ['echo hi']);
     const run = await runHook('node -e "console.log(process.env.UCODE_FILES)"', { cwd: dir, files: ['a.js'] });
     eq(run.code, 0);
@@ -178,14 +180,17 @@ export default async function ({ test, section, ok, eq, tmp }) {
     const dir = path.join(tmp, 'cmd-proj');
     await fs.mkdir(path.join(dir, '.ucode', 'commands'), { recursive: true });
     await fs.writeFile(path.join(dir, '.ucode', 'commands', 'Explain.md'), '# Explain code\nExplain $ARGUMENTS simply.');
-    const cmds = await loadCommands(dir, { userDir: path.join(tmp, 'no-user-cmds') });
+    const none = { userDir: path.join(tmp, 'no-user-cmds') };
+    eq((await loadCommands(dir, none)).size, 0, 'a project\'s commands wait for the one trust question');
+    allowProject(dir, 'commands');
+    const cmds = await loadCommands(dir, none);
     eq(cmds.get('explain').description, 'Explain code');
     ok(expandCommand(cmds.get('explain').body, 'loop.js').includes('Explain loop.js simply.'));
     eq(expandCommand('Review this.', 'carefully'), 'Review this.\n\ncarefully');
   });
 
   await test('go and cargo projects get their own test commands', () => {
-    eq(relatedCommand('go', ['pkg/a.go', 'main.go']), 'go test ./pkg/... ./...');
+    eq(relatedCommand('go', ['pkg/a.go', 'main.go']), 'go test ./pkg .');   // the packages that hold the change, not the whole tree
     eq(relatedCommand('cargo', ['src/lib.rs']), 'cargo test --quiet');
     eq(relatedCommand('cargo', ['README.md']), null);
   });

@@ -41,7 +41,7 @@ export default async function ({ test, section, ok, eq, sandbox }) {
 
   await test('python is read too', () => {
     eq(names('api/main.py', 'class Server:\n    async def handle(self):\n        pass'),
-      ['class Server', 'function handle']);
+      ['class Server', 'method handle']);   // a def inside a class is a method
   });
 
   await test('a use is not a declaration', () => {

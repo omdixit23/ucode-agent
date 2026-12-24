@@ -28,6 +28,19 @@ const runnable = (attrs) => {
 };
 
 /**
+ * Template syntax: Jinja/Django/Twig `{{ }}` `{% %}`, ERB/EJS `<% %>`, PHP
+ * `<?php`, Razor `@{`, Handlebars/Liquid. A file or script with this in it is
+ * not JavaScript until a server has rendered it, so it is not parsed as one.
+ */
+export const usesTemplating = (text) => /\{\{|\{%|<%|<\?(?:php|=|\s)|\{#\s|@\{|\{\{!--/.test(String(text ?? ''));
+
+/** A whole page a browser can open: it has its own <html> or doctype, and is not a template. */
+export const isRealPage = (text) => {
+  const html = String(text ?? '');
+  return /<!doctype\s+html|<html[\s>]/i.test(html) && !usesTemplating(html);
+};
+
+/**
  * Syntax errors in a file's inline scripts, with lines counted in the HTML
  * rather than in the extracted fragment — a line number that does not match
  * the file is worse than none.
@@ -38,7 +51,7 @@ export function checkHtml(text) {
 
   for (const match of html.matchAll(SCRIPTS)) {
     const [whole, attrs, body] = match;
-    if (!runnable(attrs) || !body.trim()) continue;
+    if (!runnable(attrs) || !body.trim() || usesTemplating(body)) continue;
 
     const before = html.slice(0, match.index + whole.indexOf(body));
     const offset = before.split('\n').length - 1;

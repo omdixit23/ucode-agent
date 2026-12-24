@@ -1,3 +1,4 @@
+import { agentSource } from '../env.js';
 // The joins between the parts, which break quietly.
 //
 // A tool offered to the model with no handler behind it, a command that
@@ -49,7 +50,7 @@ export default async function ({ test, section, ok, eq }) {
   await test('every command that tab-completes actually runs', () => {
     const listed = [...(/export const COMMANDS = \[([\s\S]*?)\];/.exec(read('src/ui/screen.js'))?.[1] ?? '')
       .matchAll(/'(\/[a-z]+)'/g)].map((m) => m[1]);
-    const dispatched = new Set([...read('src/core/loop.js').matchAll(/case '(\/[a-z]+)':/g)].map((m) => m[1]));
+    const dispatched = new Set([...agentSource().matchAll(/case '(\/[a-z]+)':/g)].map((m) => m[1]));
 
     ok(listed.length >= 15, `only ${listed.length} commands listed`);
     const dead = listed.filter((c) => !dispatched.has(c));

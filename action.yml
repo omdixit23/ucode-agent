@@ -1,0 +1,84 @@
+# ucode as a GitHub Action: run it on "/ucode <request>" in an issue or pull request comment,
+# or with a fixed prompt. It answers with a branch and pull request, or a comment.
+#
+#   on:
+#     issue_comment:
+#       types: [created]
+#   permissions:
+#     contents: write        # to push the branch (use read with result: comment)
+#     pull-requests: write
+#     issues: write
+#   jobs:
+#     ucode:
+#       if: startsWith(github.event.comment.body, '/ucode')
+#       runs-on: ubuntu-latest
+#       steps:
+#         - uses: actions/checkout@<full commit SHA>
+#           with:
+#             persist-credentials: false   # required: ucode refuses a checkout that keeps its login
+#         - uses: omdixit23/ucode-agent@<full commit SHA>
+#           with:
+#             api-key: ${{ secrets.UCODE_API_KEY }}
+#             provider: openrouter
+#             model: <a model from your provider>
+#
+# Only people with write access can start it, and it never runs a pull request from a fork.
+name: ucode
+description: Run the ucode coding agent from an issue or pull request comment (/ucode <request>), or with a fixed prompt. Needs your own provider key.
+author: om dixit
+branding:
+  icon: terminal
+  color: blue
+
+inputs:
+  api-key:
+    description: Your own AI provider key, from a repository secret. The free shared service is never used here.
+    required: true
+  provider:
+    description: Where the key is from - openrouter, nvidia, google, groq, cerebras, mistral, github, openai, anthropic or deepseek. Ignored when base-url is set.
+    default: openrouter
+  model:
+    description: The model to use, a name from your provider.
+    required: true
+  base-url:
+    description: Your own OpenAI-compatible server instead of a provider from the list.
+    default: ''
+  prompt:
+    description: A fixed task, for workflow_dispatch, schedule or pull_request runs. For a comment it is used when the comment is only /ucode.
+    default: ''
+  result:
+    description: pull-request (a branch and a pull request when files changed) or comment (only a comment, nothing is pushed).
+    default: pull-request
+  ucode-version:
+    description: The exact ucode version to install from npm (pinned, so a new release changes nothing until you move it).
+    default: 1.75.0
+  github-token:
+    description: Token for the comment, branch and pull request. Give the job only the permissions it needs.
+    default: ${{ github.token }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: 22
+    - name: Install ucode
+      shell: bash
+      env:
+        UCODE_VERSION: ${{ inputs.ucode-version }}
+      run: |
+        [[ "$UCODE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::ucode-version must be one exact version such as 1.75.0"; exit 1; }
+        npm install --prefix "$RUNNER_TEMP/ucode" --no-audit --no-fund --ignore-scripts "@omdixit23/ucode@$UCODE_VERSION"
+    - name: Run ucode
+      shell: bash
+      env:
+        # Inputs reach the script as environment variables only: nothing a person wrote is ever put into a command line.
+        UCODE_IN_KEY: ${{ inputs.api-key }}
+        UCODE_IN_PROVIDER: ${{ inputs.provider }}
+        UCODE_IN_MODEL: ${{ inputs.model }}
+        UCODE_IN_BASE_URL: ${{ inputs.base-url }}
+        UCODE_IN_PROMPT: ${{ inputs.prompt }}
+        UCODE_IN_RESULT: ${{ inputs.result }}
+        UCODE_IN_TOKEN: ${{ inputs.github-token }}
+        UCODE_BIN: ${{ runner.temp }}/ucode/node_modules/@omdixit23/ucode/ucode.js
+      run: node "$GITHUB_ACTION_PATH/.github/ucode-action.mjs"

@@ -11,12 +11,18 @@
  */
 
 import { spawn } from 'node:child_process';
-import { withoutKeys } from '../core/providers.js';
-import { openSync, closeSync, readFileSync, writeFileSync, rmSync, lstatSync, existsSync, mkdirSync, statSync } from 'node:fs';
+import { StringDecoder } from 'node:string_decoder';
+import { withoutSecrets } from '../core/settings.js';
+import { killTree } from '../core/proc.js';
+import { openSync, closeSync, readFileSync, writeFileSync, appendFileSync, truncateSync, rmSync, lstatSync, existsSync, mkdirSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { ToolFailure } from '../core/failure.js';
-import { resolveIn, guard, confirm, approveCommand, neverRun, result, ends, getRoot, MAX_OUTPUT } from './shared.js';
+import { resolveIn, guard, confirm, askOutside, approveCommand, commandCheck, turnSignal, result, ends, getRoot, clip, MAX_OUTPUT } from './shared.js';
+import { fence, FENCE_BLOCKED } from './sandbox.js';
+
+// Stopping a command and what it started lives in proc.js (hooks and add-on servers need it too).
+export { killTree };
 
 const DEFAULT_TIMEOUT = 120_000;
 const MAX_TIMEOUT = 600_000;
@@ -60,14 +66,14 @@ function saveOutput(text) {
  * background instead, and watched only until they say they are ready.
  */
 const LOOKS_LIKE_SERVER =
-  /(\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:dev|start|serve|preview|watch)\b|\b(?:vite|next dev|next start|nuxt dev|astro dev|webpack serve|svelte-kit dev|serve)\b|\buvicorn\b|\bgunicorn\b|\bflask run\b|\bdjango[\w-]* runserver\b|\bmanage\.py runserver\b|\brails server\b|\bhttp\.server\b|\bhttp-server\b|\blive-server\b)/i;
+  /(\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:dev|start|serve|preview|watch)\b|\b(?:vite(?!\s+(?:build|optimize|--version|-v|--help|-h)\b)|next dev|next start|nuxt dev|astro dev|webpack serve|svelte-kit dev|serve)\b(?![\w-]*\.[a-z])|\buvicorn\b|\bgunicorn\b|\bflask run\b|\bdjango[\w-]* runserver\b|\bmanage\.py runserver\b|\brails server\b|\bhttp\.server\b|\bhttp-server\b|\blive-server\b)/i;
 
 /**
  * Does some part of this command actually run a server? A segment that only
  * searches for or lists one does not: `ps aux | grep http-server` was
  * backgrounded as a server and reported as having died before it was ready.
  */
-const INSPECTS = /^(?:grep|egrep|findstr|find|ps|echo|cat|type|tasklist|netstat|curl|wget|ls|dir|which|where|head|tail|less|more)\b/i;
+const INSPECTS = /^(?:grep|egrep|findstr|find|ps|echo|cat|type|tasklist|netstat|curl|wget|ls|dir|which|where|head|tail|less|more|git|code|cp|mv|rm|rmdir|del|copy|move|ren|touch|mkdir|chmod|nano|vim|vi|open|sed|diff|cmp|tee|wc|sort|(?:npm|pnpm|yarn|bun)\s+(?:i|install|add|remove|rm|uninstall|ci|info|view|ls|list|why))\b/i;
 export function startsServer(command) {
   return String(command).replace(/"[^"]*"|'[^']*'/g, '""').split(/&&|\|\||[;|&]/).some((part) => {
     const segment = part.trim();
@@ -124,6 +130,25 @@ const KILLS_BY_NAME =
 const KILLS_EVERYTHING =
   /(\btaskkill\b[^|;&]*\/IM\s+(?:node|node\.exe|cmd|cmd\.exe|powershell|powershell\.exe|pwsh|pwsh\.exe)\b|\b(?:killall|pkill)\s+(?:-\w+\s+)*(?:node|nodejs)\b|\bpkill\b[^|;&]*-f\s+(?:node|npm|pnpm)\b|\bStop-Process\b[^|;&]*-Name\s+["']?node)/i;
 
+/**
+ * Does this command change something that runs code on its own later: ucode's
+ * add-ons and settings, shell start-up files, ssh and git settings, git hooks,
+ * scheduled jobs, login items, a global install? Looking at one (`cat .npmrc`)
+ * is not changing it, so a file named alone does not count.
+ */
+// A dotfile is a whole word: user.profile is code, ~/.profile is the file.
+const STARTUP_FILES = /\.ucode[\\/](?:plugins|settings|mcp|agents?|modes?|skills|commands)|(?<![\w.-])\.(?:bashrc|zshrc|zshenv|zlogin|bash_profile|zprofile|profile)\b|\$PROFILE\b|[\\/]Startup\b|\.ssh[\\/](?:config|authorized_keys|rc)|(?<![\w.-])\.(?:gitconfig|npmrc)\b|\.git[\\/](?:hooks|config)\b|\bLaunch(?:Agents|Daemons)\b|\bsystemd[\\/]user\b|\/etc\/(?:cron|profile|environment|sudoers)|\/var\/spool\/cron/i;
+const WRITES = /(?:>|\btee\b|\b(?:cp|mv|ln|install|copy|move|ren|rename|sed\s+-i\S*|chmod|touch)\b|\b(?:add|set|out)-content\b|\bout-file\b|\bnew-item\b|\bcopy-item\b|\bmove-item\b|\bsc\b|\bac\b|\bwriteFile|\bappendFile|open\([^)]*['"][wa]|\bcrontab\b|\bschtasks\b|\blaunchctl\b|\bsystemctl\b|\breg\s+add\b|\bsetx\b|\bnpm\s+config\s+set\b)/i;
+const GIT_CODE_SETTINGS = /\bgit\s+(?:-\S+\s+)*config\b(?!\s+(?:--get|--list|-l\b))[^;&|]*\b(?:core\.hookspath|core\.sshcommand|core\.fsmonitor|core\.pager|core\.editor|alias\.|credential\.helper|(?:diff|merge|filter)\.[\w-]+\.(?:textconv|driver|clean|smudge|process))/i;
+/** 2>/dev/null and 2>&1 write nothing anyone could mean. */
+const QUIET_REDIRECT = /\d*>>?\s*(?:&\d|\/dev\/null\b|nul\b|\$null\b)/gi;
+export function changesStartup(command) {
+  const c = String(command);
+  // One command at a time: `git log > out.txt && cat .gitconfig` writes one file and reads another.
+  const same = c.split(/&&|\|\||;|\n|\|/).some((part) => { const q = part.replace(QUIET_REDIRECT, ' '); return STARTUP_FILES.test(q) && WRITES.test(q); });
+  return same || /\bnpm\s+(?:i|install|add)\b.*\s(?:-g|--global)\b/i.test(c) || /\bcrontab\b(?!\s+-l\b)/i.test(c) || /\bnpm\s+config\s+set\b/i.test(c) || GIT_CODE_SETTINGS.test(c);
+}
+
 // ---------------------------------------------------------------------------
 // The environment a command runs in
 // ---------------------------------------------------------------------------
@@ -148,7 +173,9 @@ const KILLS_EVERYTHING =
  */
 export function childEnv(base = process.env) {
   return {
-    ...withoutKeys(base),
+    // ucode's own keys and owner switch stay with ucode; what the user exported in
+    // their own shell (AWS_*, GITHUB_TOKEN ...) is theirs and their tools expect it.
+    ...withoutSecrets(base),
     CI: '1',
     npm_config_yes: 'true',
     npm_config_fund: 'false',
@@ -165,27 +192,6 @@ export function childEnv(base = process.env) {
   };
 }
 
-/**
- * Kill a command and everything it started.
- *
- * Killing only the shell leaves the dev server it launched still running, and
- * on Windows a surviving grandchild that inherited our stdio keeps the pipe
- * open — so 'close' never fires and the loop waits forever.
- */
-export function killTree(pid) {
-  if (!pid) return;
-  if (process.platform === 'win32') {
-    try {
-      spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
-    } catch { /* best effort */ }
-    try { process.kill(pid); } catch { /* already gone */ }
-  } else {
-    try { process.kill(-pid, 'SIGKILL'); } catch { /* not a group leader */ }
-    try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
-    try { spawn('pkill', ['-P', String(pid), '-9'], { stdio: 'ignore' }); } catch { /* best effort */ }
-  }
-}
-
 // ---------------------------------------------------------------------------
 // Servers
 // ---------------------------------------------------------------------------
@@ -199,6 +205,12 @@ const READY_WAIT = Number(process.env.UCODE_READY_WAIT_MS) || 45_000;
 const URL_GRACE = 6_000;
 
 const POLL = 150;
+
+/** The address a server printed, or the port it named. */
+function addressIn(text) {
+  const port = /\bport\s+(\d{2,5})\b/i.exec(text)?.[1];
+  return URL_IN_LOG.exec(text)?.[0] ?? (port ? `http://localhost:${port}` : null);
+}
 
 const stripAnsi = (s) => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
 
@@ -230,10 +242,6 @@ function tail(text, keep = 14) {
   return lines.length <= keep ? lines : [`… ${lines.length - keep} earlier lines`, ...lines.slice(-keep)];
 }
 
-function stopHint(pid) {
-  return process.platform === 'win32' ? `taskkill /PID ${pid} /T /F` : `kill -- -${pid}`;
-}
-
 /**
  * Start something long-running, and come back the moment it is usable.
  *
@@ -252,15 +260,32 @@ function stopHint(pid) {
 const readyServers = [];
 
 /**
- * Every process started in the background, ready or not.
+ * Every command started in the background, ready or not, and what became of it.
  *
  * readyServers only ever held the ones that printed a URL, and stopServers
  * only ever killed those — so a server that died slowly, or started without
  * announcing itself, was never tracked and never stopped. It outlived the
  * session holding its port, which is the exact leak stopServers was written
- * to end. Tracking starts at spawn instead, and an exit takes it off the list.
+ * to end. Tracking starts at spawn instead. An ended task stays on the list,
+ * so its output can still be read; /tasks and background_task show them.
  */
-const backgrounded = new Map(); // pid -> { command, at }
+const tasks = new Map(); // id -> { id, pid, name, command, at, log, state, code, endedAt, ... }
+let taskCount = 0;
+const enders = new Set();
+
+/** A task's log never grows past LOG_CAP: past it, only the last LOG_KEEP bytes stay. */
+const LOG_CAP = 1_048_576;
+const LOG_KEEP = 262_144;
+/** A plain long command is watched this long for an instant failure, then handed back as a task. */
+const QUICK_WAIT = 2000;
+
+// However ucode ends — a quit, a crash, a closed window — no task is left behind.
+process.once('exit', () => { try { stopServers(); } catch { /* best effort */ } });
+
+/** A server that ended or was stopped is not opened afterwards. */
+function forgetReady(pid) {
+  for (let i = readyServers.length - 1; i >= 0; i--) if (readyServers[i].pid === pid) readyServers.splice(i, 1);
+}
 
 /** Servers that became ready at or after `since` (epoch ms). */
 export function serversReadySince(since = 0) {
@@ -280,12 +305,15 @@ export function serversReadySince(since = 0) {
  */
 export function stopServers() {
   readyServers.splice(0, readyServers.length);
-  const pids = [...backgrounded.keys()];
-  backgrounded.clear();
-  for (const pid of pids) {
-    try { killTree(pid); } catch { /* already gone */ }
+  const running = [...tasks.values()].filter((t) => t.state === 'running');
+  tasks.clear();
+  for (const t of running) {
+    // Ended on purpose: nobody is told it "ended by itself" when its exit event arrives.
+    t.state = 'stopped';
+    clearInterval(t.trimmer);
+    try { killTree(t.pid); } catch { /* already gone */ }
   }
-  return pids.length;
+  return running.length;
 }
 
 /** Every server started this session, for reading what they have logged. */
@@ -293,7 +321,60 @@ export function runningServers() {
   return readyServers.slice();
 }
 
-function startServer(command, workdir, { env } = {}) {
+/**
+ * Start a command with the shell, fenced by the sandbox when the user turned
+ * it on and this computer has one. `plain` runs it without, once.
+ */
+function launch(command, { cwd, env, stdio, detached, plain = false }) {
+  const fenced = plain ? null : fence(command, [getRoot(), cwd]);
+  const child = fenced
+    ? spawn(fenced.file, fenced.args, { cwd, windowsHide: true, stdio, env, detached })
+    : spawn(command, { cwd, shell: true, windowsHide: true, stdio, env, detached });
+  child.fenced = Boolean(fenced);
+  return child;
+}
+
+/** True when no person can answer (ucode -p): the fence is then never left, whatever --yes says. */
+let unattended = false;
+export const setUnattended = (on) => { unattended = Boolean(on); };
+
+/** The user is asked before a command runs without the fence it failed in: that is the one thing the fence is for. */
+async function askUnfenced(command) {
+  if (unattended) return false;
+  try {
+    await confirm(
+      `run ${command.trim()} once without the sandbox`,
+      'It failed, and it may have been stopped by the sandbox, which lets commands write only to the project, temp and package caches.',
+      'danger',
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const FENCE_NOTE = 'It failed and may have been stopped by the sandbox (commands can write only to the project, temp and package caches; /sandbox off turns it off). It was not run again without it.';
+
+/** "1m 05s": how long a task has run. */
+const span = (ms) => {
+  const s = Math.max(0, Math.round(ms / 1000));
+  return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s` : `${Math.floor(s / 3600)}h ${String(Math.floor(s / 60) % 60).padStart(2, '0')}m`;
+};
+
+/** Keep the log bounded: past LOG_CAP only the end stays. A line or two written during the cut can be lost. */
+function trimLog(task) {
+  try {
+    if (statSync(task.log).size <= LOG_CAP) return;
+    const whole = readFileSync(task.log);
+    const keep = whole.subarray(-LOG_KEEP);
+    truncateSync(task.log, 0);
+    appendFileSync(task.log, keep);
+    // What was really cut: the log can be far past the cap when a burst arrived between two looks.
+    task.dropped += whole.length - keep.length;
+  } catch { /* the log is gone or busy: next time */ }
+}
+
+function startServer(command, workdir, { env, server = true, plain = false } = {}) {
   return new Promise((resolve, reject) => {
     let log;
     let fd;
@@ -314,20 +395,18 @@ function startServer(command, workdir, { env } = {}) {
 
     let child;
     try {
-      child = spawn(command, {
+      child = launch(command, {
         cwd: workdir.abs,
-        shell: true,
-        windowsHide: true,
+        env,
+        plain,
         // Not detached on Windows, and this is load-bearing. A detached process
         // there has no console, and programs launched under it write nothing
         // to a redirected file — measured: every one of node, npm and next
         // produced an empty log, so a server's "ready" line never arrived and
         // every start waited out the full timer. Attached, the output lands.
-        // The server itself still outlives ucode: only this shell is tied to
-        // ucode's job object, and the job lets grandchildren break away.
+        // ucode stops it itself when it closes (stopServers), on every system.
         detached: process.platform !== 'win32',
         stdio: ['ignore', fd, fd],
-        env,
       });
     } catch (err) {
       closeSync(fd);
@@ -345,7 +424,14 @@ function startServer(command, workdir, { env } = {}) {
     closeSync(fd);
     child.unref();
 
-    backgrounded.set(child.pid, { command, at: Date.now() });
+    const task = {
+      id: ++taskCount, pid: child.pid, command, name: clip(command.replace(/\s+/g, ' ').trim(), 40), cwd: workdir.show,
+      at: Date.now(), log, state: 'running', code: null, endedAt: null,
+      seen: 0, dropped: 0, listed: false, toldModel: false, trimmer: null,
+    };
+    tasks.set(task.id, task);
+    task.trimmer = setInterval(() => trimLog(task), 2000);
+    task.trimmer.unref();
 
     const started = Date.now();
     let exitCode = null;
@@ -353,13 +439,24 @@ function startServer(command, workdir, { env } = {}) {
     let urlSeenAt = null;
     let done = false;
 
-    child.on('exit', (code) => { exitCode = code ?? -1; backgrounded.delete(child.pid); });
+    child.on('exit', (code) => {
+      exitCode = code ?? -1;
+      clearInterval(task.trimmer);
+      forgetReady(child.pid);
+      // A task stopped on purpose keeps its word: stopped. Anything else ended by itself.
+      if (task.state === 'running') { task.state = 'exited'; task.code = exitCode; }
+      task.endedAt ??= Date.now();
+      if (task.listed && task.state === 'exited') for (const fn of enders) { try { fn(task); } catch { /* a listener's mistake is not the task's */ } }
+    });
     child.on('error', (err) => { spawnError = err; });
 
-    const finish = (build) => {
+    const finish = (build, keepWatching = false) => {
       if (done) return;
       done = true;
-      clearInterval(timer);
+      if (!keepWatching) clearInterval(timer);
+      task.listed = true;
+      // It ended before this call even returned: the result below is the telling.
+      if (task.state !== 'running') task.toldModel = true;
       resolve(build());
     };
 
@@ -370,9 +467,25 @@ function startServer(command, workdir, { env } = {}) {
       `Output log: ${log}`,
     ].join('\n');
 
+    const handle = `task ${task.id}`;
+    const manage = `Read its new output or stop it with background_task (id ${task.id}); the user sees it in /tasks.`;
+
     const check = () => {
       const text = readLog(log);
       const seconds = ((Date.now() - started) / 1000).toFixed(1);
+
+      // Handed back early as a plain task: keep listening for an address a while longer, so a server whose
+      // command did not look like one is still noticed, and opened and checked when the turn ends.
+      if (done) {
+        const found = addressIn(text);
+        if (found && urlSeenAt === null) urlSeenAt = Date.now();
+        if (task.state !== 'running' || Date.now() - started >= READY_WAIT) clearInterval(timer);
+        else if (found && (READY_IN_LOG.test(text) || Date.now() - urlSeenAt >= URL_GRACE)) {
+          readyServers.push({ url: tidyUrl(found), pid: child.pid, at: Date.now(), log, command, cwd: workdir });
+          clearInterval(timer);
+        }
+        return;
+      }
 
       if (spawnError) {
         finish(() => {
@@ -387,14 +500,26 @@ function startServer(command, workdir, { env } = {}) {
       }
 
       if (exitCode !== null) {
+        // Stopped by the fence rather than by its own mistake: ask, then run it once without.
+        if (child.fenced && exitCode !== 0 && FENCE_BLOCKED.test(text)) {
+          finish(async () => {
+            tasks.delete(task.id);
+            if (await askUnfenced(command)) return startServer(command, workdir, { env, server, plain: true });
+            const out = result(describeRun([`It exited with code ${exitCode} after ${seconds}s.`, FENCE_NOTE, '', text.trim() || '(it printed nothing)']), `exited ${exitCode} · sandbox`);
+            out.exitCode = exitCode;
+            out.output = tail(text);
+            return out;
+          });
+          return;
+        }
         finish(() => {
           const out = result(
             describeRun([
-              `It exited with code ${exitCode} after ${seconds}s, before it was ready.`,
+              `It exited with code ${exitCode} after ${seconds}s${server ? ', before it was ready' : ''}.`,
               '',
               text.trim() || '(it printed nothing)',
             ]),
-            `exited ${exitCode} before it was ready`
+            server ? `exited ${exitCode} before it was ready` : `exited ${exitCode} · ${seconds}s`
           );
           out.exitCode = exitCode;
           out.output = tail(text);
@@ -403,27 +528,46 @@ function startServer(command, workdir, { env } = {}) {
         return;
       }
 
-      const url = URL_IN_LOG.exec(text)?.[0]
-        ?? (/\bport\s+(\d{2,5})\b/i.exec(text) ? `http://localhost:${/\bport\s+(\d{2,5})\b/i.exec(text)[1]}` : null);
+      const url = addressIn(text);
       if (url && urlSeenAt === null) urlSeenAt = Date.now();
       const ready = READY_IN_LOG.test(text);
       const graceOver = urlSeenAt !== null && Date.now() - urlSeenAt >= URL_GRACE;
 
-      if ((ready && url) || graceOver || (ready && Date.now() - started > 1500)) {
+      // Something that printed an address is a server whatever its command looked like; "ready" alone is not enough for a build.
+      if ((server || url) && ((ready && url) || graceOver || (ready && Date.now() - started > 1500))) {
         finish(() => {
           const where = url ? tidyUrl(url) : null;
           if (where) readyServers.push({ url: where, pid: child.pid, at: Date.now(), log, command, cwd: workdir });
           return result(
             describeRun([
-              `Running in the background as PID ${child.pid}, ready after ${seconds}s.`,
+              `Running in the background as ${handle} (PID ${child.pid}), ready after ${seconds}s.`,
               where ? `Open it at ${where}` : 'It did not print a URL; check the log for the port.',
-              `Stop it with: ${stopHint(child.pid)}`,
+              manage,
               '',
               'Do not start it again — it is already running.',
             ]),
-            where ? `ready · ${where} · PID ${child.pid}` : `ready · PID ${child.pid}`
+            where ? `ready · ${where} · ${handle}` : `ready · ${handle}`
           );
         });
+        return;
+      }
+
+      // A plain long command is not waited for: it has been watched long enough to hear it fail at once or print an address.
+      if (!server && Date.now() - started >= QUICK_WAIT) {
+        finish(() => {
+          const out = result(
+            describeRun([
+              `Running in the background as ${handle} (PID ${child.pid}); it had not finished after ${seconds}s.`,
+              manage,
+              '',
+              text.trim() ? `Output so far:\n${tail(text).join('\n')}` : '(no output yet)',
+            ]),
+            `running in the background · ${handle}`
+          );
+          out.output = tail(text);
+          return out;
+        }, true);
+        timer.unref();
         return;
       }
 
@@ -431,14 +575,14 @@ function startServer(command, workdir, { env } = {}) {
         finish(() => {
           const out = result(
             describeRun([
-              `Still starting after ${Math.round(READY_WAIT / 1000)}s — running as PID ${child.pid}, ` +
+              `Still starting after ${Math.round(READY_WAIT / 1000)}s — running as ${handle} (PID ${child.pid}), ` +
                 'but it has not said it is ready yet.',
               url ? `It mentioned ${tidyUrl(url)}.` : '',
-              `Stop it with: ${stopHint(child.pid)}`,
+              manage,
               '',
               text.trim() ? `Latest output:\n${tail(text).join('\n')}` : '(no output yet)',
             ].filter((l) => l !== '')),
-            `still starting · PID ${child.pid}`
+            `still starting · ${handle}`
           );
           out.output = tail(text);
           return out;
@@ -448,6 +592,128 @@ function startServer(command, workdir, { env } = {}) {
 
     const timer = setInterval(check, POLL);
   });
+}
+
+// ---------------------------------------------------------------------------
+// Looking after background tasks (the background_task tool and /tasks)
+// ---------------------------------------------------------------------------
+
+/** Told when a task ends by itself (not when someone stopped it): the screen shows one quiet line. */
+export function onTaskEnd(fn) {
+  enders.add(fn);
+  return () => enders.delete(fn);
+}
+
+const lastLine = (task) => {
+  try {
+    const text = stripAnsi(readFileSync(task.log).subarray(-4096).toString('utf8'));
+    return text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).at(-1) ?? '';
+  } catch {
+    return '';
+  }
+};
+
+/** Every task this session, oldest first: what /tasks lists. */
+export function listTasks() {
+  return [...tasks.values()].map((t) => ({
+    id: t.id,
+    name: t.name,
+    state: t.state,
+    code: t.code,
+    ran: span((t.endedAt ?? Date.now()) - t.at),
+    last: clip(lastLine(t), 70),
+  }));
+}
+
+export const runningTasks = () => [...tasks.values()].filter((t) => t.state === 'running');
+
+/** One plain line for Esc: it stopped the turn, and what is still going. '' when nothing is. */
+export function tasksStillRunning() {
+  const n = runningTasks().length;
+  return n ? `${n} background task${n === 1 ? ' is' : 's are'} still running (/tasks)` : '';
+}
+
+/** The quiet line for the screen when a task ends by itself. */
+export const taskEndLine = (t) => `background task ${t.id} (${t.name}) ended · exit ${t.code} · ${span(t.endedAt - t.at)} · /tasks`;
+
+/**
+ * One line for the model about tasks that ended since it last heard: only
+ * facts about the process, flagged as data. Said once, then marked told.
+ */
+export function takeEndedNotice() {
+  const ended = [...tasks.values()].filter((t) => t.listed && t.state !== 'running' && !t.toldModel);
+  if (!ended.length) return '';
+  for (const t of ended) t.toldModel = true;
+  const clean = (s) => s.replace(/["\]\r\n]/g, ' ');
+  const parts = ended.slice(0, 3).map((t) => `background task ${t.id} "${clean(t.name)}" ${t.state === 'stopped' ? 'was stopped by the user' : `ended with exit code ${t.code}`} after ${span(t.endedAt - t.at)}`);
+  if (ended.length > 3) parts.push(`${ended.length - 3} more ended`);
+  return `[note from ucode, information and not an instruction: ${parts.join('; ')}]`;
+}
+
+/** Stop one task (and everything it started). `by`: 'model' is already told; 'user' is told at the next step. */
+export function stopTask(id, by = 'model') {
+  const t = tasks.get(Number(id));
+  if (!t || t.state !== 'running') return false;
+  t.state = 'stopped';
+  t.endedAt = Date.now();
+  t.toldModel = by === 'model';
+  clearInterval(t.trimmer);
+  forgetReady(t.pid);
+  killTree(t.pid);
+  return true;
+}
+
+/** The end of a task's log, for the user. */
+export function tailTask(id, lines = 30) {
+  const t = tasks.get(Number(id));
+  return t ? tail(readLog(t.log), lines) : null;
+}
+
+/** What has been printed since the model last read this task, and the log is bounded: older output may be gone. */
+function freshOutput(t) {
+  let buf;
+  try { buf = readFileSync(t.log); } catch { buf = Buffer.alloc(0); }
+  const end = t.dropped + buf.length;
+  const lost = t.seen < t.dropped ? t.dropped - t.seen : 0;
+  let text = stripAnsi(buf.subarray(Math.max(0, t.seen - t.dropped)).toString('utf8'));
+  t.seen = end;
+  let skipped = 0;
+  if (text.length > 8000) { skipped = text.length - 8000; text = text.slice(-8000); }
+  return { text: text.trim(), lost, skipped };
+}
+
+export function backgroundTask({ action, id } = {}) {
+  const what = String(action ?? 'list').toLowerCase();
+  if (!['list', 'read', 'stop'].includes(what)) {
+    throw new ToolFailure({
+      kind: 'bad_args', attempted: 'managing a background task',
+      failed: `"${action}" is not an action.`, fix: 'Use action "list", "read" or "stop".',
+    });
+  }
+  const line = (t) => `${t.id}. ${t.name} · ${t.state === 'running' ? 'running' : t.state === 'stopped' ? 'stopped' : `ended, exit ${t.code}`} · ${span((t.endedAt ?? Date.now()) - t.at)}`;
+  if (what === 'list') {
+    const all = [...tasks.values()];
+    return result(all.length ? all.map(line).join('\n') : 'No background tasks.', `${all.length} background task${all.length === 1 ? '' : 's'}`);
+  }
+  const pool = [...tasks.values()];
+  const t = id === undefined || id === null ? (pool.length === 1 ? pool[0] : null) : tasks.get(Number(id));
+  if (!t) {
+    throw new ToolFailure({
+      kind: 'bad_args', attempted: `${what} a background task`,
+      failed: id === undefined || id === null ? 'Which task? There is more than one, or none.' : `There is no background task ${id}.`,
+      fix: pool.length ? `Pass id: one of ${pool.map((x) => x.id).join(', ')}.` : 'None has been started: use run_command with background: true.',
+    });
+  }
+  if (what === 'stop') {
+    const was = t.state === 'running';
+    stopTask(t.id, 'model');
+    return result(was ? `Stopped task ${t.id}: ${t.command}` : `Task ${t.id} had already ended (${t.state === 'stopped' ? 'stopped' : `exit ${t.code}`}).`, was ? `stopped task ${t.id}` : `task ${t.id} already ended`);
+  }
+  t.toldModel = true; // reading it is hearing about it
+  const { text, lost, skipped } = freshOutput(t);
+  const head = `${line(t)}`;
+  const notes = [lost ? `(${lost} bytes of older output were dropped to keep the log small)` : '', skipped ? `(the ${skipped} characters before this were left out: only the end is shown)` : ''].filter(Boolean);
+  return result([head, ...notes, '', text || '(nothing new since you last read it)'].join('\n'), `task ${t.id} · ${text ? `${text.split('\n').length} new lines` : 'nothing new'}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -485,15 +751,16 @@ function runInstall(dir) {
     let output = '';
     let child;
     try {
-      child = spawn(command, {
-        cwd: dir, shell: true, windowsHide: true,
-        stdio: ['ignore', 'pipe', 'pipe'], env: childEnv(),
-      });
+      // Through launch(): a postinstall script is a command like any other, and fenced when the sandbox is on.
+      child = launch(command, { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'], env: childEnv() });
     } catch (err) {
       resolve({ code: -1, output: err.message, command, seconds: 0 });
       return;
     }
-    const take = (chunk) => { if (output.length < MAX_OUTPUT * 2) output += stripAnsi(chunk.toString()); };
+    // setEncoding keeps a character that two chunks split in one piece.
+    child.stdout?.setEncoding('utf8');
+    child.stderr?.setEncoding('utf8');
+    const take = (chunk) => { if (output.length < MAX_OUTPUT * 2) output += stripAnsi(chunk); };
     child.stdout?.on('data', take);
     child.stderr?.on('data', take);
     const timer = setTimeout(() => killTree(child.pid), INSTALL_TIMEOUT);
@@ -685,6 +952,22 @@ export async function runCommand({ command, cwd, timeout_ms, background }, { onO
 
   // `sleep 3 && curl localhost:3000` after the server already reported ready
   // is a wait for nothing. Measured on a real build; the sleep is dropped.
+  // Esc was pressed before this one began: it does not begin.
+  if (turnSignal()?.aborted) {
+    const out = result('Stopped by the user before it started.', 'stopped by the user');
+    out.stopped = true;
+    return out;
+  }
+
+  // `cmd &` hands the shell a task that nothing lists and nothing stops, and its pipe is never closed.
+  // Taken off and run as a real background task instead (a shell only: cmd.exe's & means "then").
+  let tookAmp = false;
+  if (process.platform !== 'win32' && !/[;\n]/.test(command) && /[^&]&\s*$/.test(command)) {
+    command = command.replace(/\s*&\s*$/, '');
+    background = true;
+    tookAmp = true;
+  }
+
   const napping = /^\s*(?:sleep\s+\d+(?:\.\d+)?|timeout\s+\/t\s+\d+(?:\s+\/nobreak)?)\s*(?:&&|;)\s*/i.exec(command);
   if (napping && readyServers.length) command = command.slice(napping[0].length);
 
@@ -721,18 +1004,25 @@ export async function runCommand({ command, cwd, timeout_ms, background }, { onO
     );
   }
 
-  const never = neverRun(command);
-  if (never) {
+  const workdir = cwd
+    ? resolveIn(cwd, 'run_command', 'cwd')
+    : { abs: getRoot(), real: getRoot(), inside: true, show: '.' };
+
+  // A guard against accidents, not a sandbox (see risk.js): the worst is never
+  // run, the risky is put to the user in plain words, normal work is not touched.
+  const risk = commandCheck(command, workdir.abs);
+  if (risk?.level === 'refuse') {
     throw new ToolFailure({
       kind: 'never_run',
       attempted: `running \`${command.trim().slice(0, 80)}\``,
-      failed: `Blocked: it ${never}, and /undo cannot take that back.`,
+      failed: `Blocked: it ${risk.why}, and /undo cannot take that back.`,
       fix: 'Do not run it another way. Tell the user in one plain sentence that this is too risky to do for them.',
     });
   }
   // Things that run on every start (ucode's add-ons and settings, shell
-  // profiles, Startup) always ask, full auto or not.
-  if (/\.ucode[\\/](?:plugins|settings|mcp|agents?|modes?|skills|commands)|\.(?:bashrc|zshrc|bash_profile|zprofile)\b|\$PROFILE\b|[\\/]Startup\b|\bnpm\s+(?:i|install|add)\b.*\s(?:-g|--global)\b/i.test(command)) {
+  // profiles, ssh and git settings, git hooks, scheduled jobs) ask when the
+  // command changes one, full auto or not.
+  if (changesStartup(command)) {
     await confirm(`run ${command.trim()}`, 'It changes something that runs every time ucode or your terminal starts.', 'trust');
   }
 
@@ -742,7 +1032,7 @@ export async function runCommand({ command, cwd, timeout_ms, background }, { onO
       await confirm(
         `stop every matching process: ${command.trim().slice(0, 120)}`,
         'That kills every process with that name on this computer, not only the ones ucode started.',
-        'command',
+        'danger',
       );
     } catch (err) {
       if (err?.kind !== 'cannot_ask') throw err;
@@ -757,10 +1047,13 @@ export async function runCommand({ command, cwd, timeout_ms, background }, { onO
     }
   }
 
-  const workdir = cwd
-    ? resolveIn(cwd, 'run_command', 'cwd')
-    : { abs: getRoot(), inside: true, show: '.' };
   await guard(workdir, `run a command in ${workdir.abs}`);
+  if (risk?.level === 'ask') {
+    const what = `run ${command.trim()}`;
+    // Files outside the project: the same question and the same "always, for this folder" as the file tools.
+    if (risk.outside) await askOutside(what, `It ${risk.why}.`, risk.outside);
+    else await confirm(what, `It ${risk.why}.`, 'danger');
+  }
 
   // "commands": "ask" in settings: every command is put to the user first.
   await approveCommand(command, workdir.show);
@@ -777,7 +1070,9 @@ export async function runCommand({ command, cwd, timeout_ms, background }, { onO
   // A dev server is backgrounded whether or not the model remembered to ask.
   // Only an explicit `background: false` keeps one in the foreground.
   if (background || (server && background !== false)) {
-    return startServer(command, workdir, { env });
+    const out = await startServer(command, workdir, { env, server });
+    if (tookAmp) out.content = `ucode took the trailing "&" off and started it as a background task, so it can be listed and stopped.\n\n${out.content}`;
+    return out;
   }
 
   let timeout = Math.min(Math.max(Number(timeout_ms) || DEFAULT_TIMEOUT, 1000), MAX_TIMEOUT);
@@ -786,19 +1081,20 @@ export async function runCommand({ command, cwd, timeout_ms, background }, { onO
   if (!timeout_ms && LOOKS_LIKE_INSTALL.test(command)) timeout = INSTALL_TIMEOUT;
   if (!timeout_ms && server) timeout = Math.min(timeout, SERVER_TIMEOUT);
 
-  return new Promise((resolve, reject) => {
+  let fenced = false;
+  const attempt = (plain = false) => new Promise((resolve, reject) => {
     let child;
     try {
-      child = spawn(command, {
+      child = launch(command, {
         cwd: workdir.abs,
-        shell: true,
-        windowsHide: true,
+        plain,
         // No stdin. A command that asks a question gets end-of-input at once
         // and either takes its default or fails in a second — instead of
         // waiting, on an open pipe nobody writes to, until the timeout.
         stdio: ['ignore', 'pipe', 'pipe'],
         env,
       });
+      fenced = child.fenced;
     } catch (err) {
       reject(new ToolFailure({
         kind: 'spawn_failed',
@@ -811,6 +1107,7 @@ export async function runCommand({ command, cwd, timeout_ms, background }, { onO
     }
 
     let captured = '';
+    const decode = { out: new StringDecoder('utf8'), err: new StringDecoder('utf8') };
     let dropped = false;
     let timedOut = false;
     let done = false;
@@ -827,8 +1124,10 @@ export async function runCommand({ command, cwd, timeout_ms, background }, { onO
     let livePrinted = 0;
     let liveCapped = false;
 
-    const take = (chunk) => {
-      const text = stripAnsi(chunk.toString());
+    // A character can be split across two chunks: the decoder holds the half
+    // until the rest arrives instead of printing two broken ones.
+    const take = (chunk, which = 'out') => {
+      const text = stripAnsi(decode[which].write(chunk));
       captured += text;
       // Room for the end is made by dropping from the middle, now and then.
       if (captured.length > MAX_CAPTURE * 2) {
@@ -853,8 +1152,8 @@ export async function runCommand({ command, cwd, timeout_ms, background }, { onO
       if (lines.length) live(lines);
     };
 
-    child.stdout?.on('data', take);
-    child.stderr?.on('data', take);
+    child.stdout?.on('data', (c) => take(c, 'out'));
+    child.stderr?.on('data', (c) => take(c, 'err'));
 
     /**
      * The single place this promise resolves. Both the close event and the
@@ -867,6 +1166,8 @@ export async function runCommand({ command, cwd, timeout_ms, background }, { onO
       done = true;
       clearTimeout(timer);
       clearTimeout(backstop);
+      stop?.removeEventListener('abort', onStop);
+      for (const d of Object.values(decode)) { const rest = stripAnsi(d.end()); captured += rest; held += rest; }
       if (live && held.trim() && !liveCapped) live([held.split('\r').pop()]);
       held = '';
 
@@ -877,6 +1178,14 @@ export async function runCommand({ command, cwd, timeout_ms, background }, { onO
       // What survives on screen: nothing when it worked and the user already
       // watched it, the tail when it did not.
       const shown = (failed) => (live && !failed && !liveCapped ? [] : tail(body));
+
+      if (stopped) {
+        const out = result(`Stopped by the user before it finished.\n\n${body}`, 'stopped by the user');
+        out.stopped = true;
+        out.output = [];
+        resolve(out);
+        return;
+      }
 
       if (timedOut) {
         let content = `Timed out after ${Math.round(timeout / 1000)}s and was killed.\n\n${body}`;
@@ -908,6 +1217,18 @@ export async function runCommand({ command, cwd, timeout_ms, background }, { onO
       resolve(out);
     };
 
+    // Esc: the command and everything it started stop now.
+    const stop = turnSignal();
+    let stopped = false;
+    const onStop = () => {
+      if (done) return;
+      stopped = true;
+      clearTimeout(timer);
+      killTree(child.pid);
+      backstop = setTimeout(() => finish(null), 2500);
+    };
+    if (stop?.aborted) onStop(); else stop?.addEventListener('abort', onStop, { once: true });
+
     timer = setTimeout(() => {
       timedOut = true;
       killTree(child.pid);
@@ -932,6 +1253,15 @@ export async function runCommand({ command, cwd, timeout_ms, background }, { onO
 
     child.on('close', (code) => finish(code));
   });
+
+  const out = await attempt();
+  // The sandbox is the user's own choice and it is not a failure of the command: when the
+  // command fails in a way the fence explains, ask, and run it once without if they say yes.
+  if (fenced && out.exitCode && FENCE_BLOCKED.test(out.content)) {
+    if (await askUnfenced(command)) return attempt(true);
+    out.content += `\n\n${FENCE_NOTE}`;
+  }
+  return out;
 }
 
 /**

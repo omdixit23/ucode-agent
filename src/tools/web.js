@@ -31,12 +31,12 @@ export async function webSearch({ query, max_results = 5 }) {
     throw new ToolFailure({
       kind: 'no_search_key',
       attempted: `searching the web for "${search}"`,
-      failed: 'Web search is switched off — no TAVILY_API_KEY is set.',
+      failed: 'Web search is not set up: it needs a search key, and none is set (TAVILY_API_KEY). read_url still works for any page whose link you have.',
       fix:
         'Answer from what you already know and say plainly that you could not check, ' +
-        'so the user knows it may be out of date. Then tell them: a free key at ' +
-        'https://tavily.com (1000 searches a month, no card) in ~/.ucode/.env as ' +
-        'TAVILY_API_KEY=... turns this on.',
+        'so the user knows it may be out of date. If they gave you a link, read it with read_url. ' +
+        'Tell them: a free key at https://tavily.com (1000 searches a month, no card) ' +
+        'in ~/.ucode/.env as TAVILY_API_KEY=... turns web search on.',
     });
   }
 

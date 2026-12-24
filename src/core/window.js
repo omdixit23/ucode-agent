@@ -48,13 +48,20 @@ export function usage(messages, limit) {
   };
 }
 
-export function tooBig(messages, limit) {
-  return usage(messages, limit).used > foldAbove(limit);
+export function tooBig(messages, limit, fixed = 0) {
+  return usage(messages, limit).used > foldAbove(limit, fixed);
 }
 
-/** The size at which folding starts: whichever of the two rules bites first. */
-export function foldAbove(limit) {
-  return Math.min(limit * FOLD_AT, FOLD_TOKENS);
+/**
+ * The size at which folding starts: whichever of the two rules bites first.
+ *
+ * `fixed` is what every request carries besides the conversation: the system
+ * prompt and the tools. On a big window it is nothing; on an 8k one it is
+ * half of it, and folding by the conversation alone would never start.
+ */
+export function foldAbove(limit, fixed = 0) {
+  const room = Math.max(limit - fixed, limit * 0.25);
+  return Math.min(room * FOLD_AT, FOLD_TOKENS);
 }
 
 /**
@@ -77,8 +84,9 @@ function cutPoint(messages, budget) {
 
   while (cut < messages.length && messages[cut].role === 'tool') cut++;
 
-  // Whatever else happens, the most recent exchange survives intact.
-  if (cut >= messages.length) cut = Math.max(0, messages.length - 1);
+  // Whatever else happens, the most recent exchange survives intact: from its
+  // assistant message, so no result is left standing without the call it answers.
+  if (cut >= messages.length) cut = Math.max(0, messages.findLastIndex((m) => m.role !== 'tool'));
   return cut;
 }
 
@@ -88,28 +96,33 @@ function cutPoint(messages, budget) {
  * @param {Array} messages
  * @param {object} o
  * @param {number} o.limit          token budget
+ * @param {number} [o.fixed]        tokens every request carries besides the conversation
  * @param {Function} o.summarize    async (older, previousSummary) => string
  * @param {boolean}  [o.force]      fold even below the threshold — the provider
  *                                  has already said the request is too big
  */
-export async function fold(messages, { limit, summarize, force = false }) {
-  if (!force && !tooBig(messages, limit)) return { messages, folded: false };
+export async function fold(messages, { limit, summarize, force = false, fixed = 0 }) {
+  if (!force && !tooBig(messages, limit, fixed)) return { messages, folded: false };
 
   // Half the size that triggered the fold, so there is room to work before
   // the next one. Sized off the same absolute rule, or a fold on a
   // million-token model would keep a tail that is instantly too big again and
   // summarize on every single step.
-  const cut = cutPoint(messages, Math.min(limit * KEEP, foldAbove(limit) / 2));
-  const older = messages.slice(0, cut);
-  const recent = messages.slice(cut);
+  const cut = cutPoint(messages, Math.min(Math.max(limit - fixed, limit * 0.25) * KEEP, foldAbove(limit, fixed) / 2));
+  // What the person asked for last stays word for word, even when the steps after it are folded.
+  const ask = messages.findLastIndex((m) => m.role === 'user');
+  const older = messages.slice(0, cut).filter((m, i) => i !== ask);
+  const recent = ask >= 0 && ask < cut ? [messages[ask], ...messages.slice(cut)] : messages.slice(cut);
 
   // Nothing old enough to fold — the tail on its own is already oversized.
-  if (older.length === 0) return { messages, folded: false };
+  if (older.every((m) => m.folded)) return { messages, folded: false };
 
   // A second fold must not summarize the first summary as if it were chat:
   // it is handed over as the prior summary, to be merged rather than retold.
   const previous = older.find((m) => m.folded)?.summary ?? null;
   const summary = await summarize(older.filter((m) => !m.folded), previous);
+  // A blank summary would drop the conversation for nothing: the caller carries on uncompacted.
+  if (!String(summary ?? '').trim()) throw new Error('the summary came back empty');
 
   return {
     folded: true,
