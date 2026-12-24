@@ -8,7 +8,7 @@
  * the tools are built out of.
  */
 
-import { promises as fs, realpathSync, lstatSync, readlinkSync } from 'node:fs';
+import { constants, promises as fs, realpathSync, lstatSync, readlinkSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -618,6 +618,7 @@ export async function noteFile(abs) {
  */
 export async function writeTracked(abs, data, encoding = 'utf8') {
   const st = await fs.lstat(abs).catch(() => null);
+  if (st) await fs.access(abs, constants.W_OK); // a read-only file stays as it is: the rename below would replace it
   const beside = !st || (st.isFile() && st.nlink === 1);
   const temp = path.join(path.dirname(abs), `.${path.basename(abs)}.${process.pid}-${Date.now().toString(36)}.ucode-tmp`);
   let done = false;

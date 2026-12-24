@@ -8,7 +8,7 @@
  * after itself. Nothing here makes a network call.
  */
 
-import './env.js'; // first: a clean home, before ucode's files load
+import { withRealHome } from './env.js'; // first: a clean home, before ucode's files load
 
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
@@ -1608,7 +1608,7 @@ await test('a plain app is handed over the moment it works, and sent back when i
   agent.apps = [path.join(sandbox, 'handme')];
   agent.appTemplate = 'plain-html';
   const call = { name: 'create_app', args: { folder: 'handme', files: [{ path: 'handme/index.html', content: 'x' }] } };
-  const good = await agent.handOver([call]);
+  const good = await withRealHome(() => agent.handOver([call]));
   ok(good?.done, `a working page is handed over: ${JSON.stringify(good)?.slice(0, 200)}`);
   ok(/^handme is done in (?:\d+m )?\d+s\. Open it here: file:\/\/.*handme\/index\.html/.test(said[0] ?? ''), said[0]);
   ok(/handme[\\/]index\.html$/.test(opened[0] ?? ''), `the page is opened in the browser: ${opened[0]}`);
@@ -1694,7 +1694,7 @@ await test('adding fills in the rest of the form, so a required amount is not a 
     '<label>Day <input id="t" type="date" required></label><button>Add expense</button></form><ul id="l"></ul></main>' +
     "<script>document.getElementById('f').onsubmit = (e) => { e.preventDefault(); const li = document.createElement('li');" +
     " li.textContent = document.getElementById('d').value + ' ' + document.getElementById('a').value; document.getElementById('l').append(li); };</script></body></html>");
-  const out = await withStaticServer(path.join(sandbox, 'budget'), (url) => lookAtApp({ url, review: false }));
+  const out = await withRealHome(() => withStaticServer(path.join(sandbox, 'budget'), (url) => lookAtApp({ url, review: false })));
   ok(!/ADDING DOES NOT WORK/.test(out.content), out.content);
   await closeBrowser();
 });

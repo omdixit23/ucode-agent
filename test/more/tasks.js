@@ -146,6 +146,7 @@ export default async function ({ test, section, ok, eq, throws, tmp, sandbox }) 
 
   await test('the danger rules apply to background commands too', async () => {
     stopServers();
+    setConfirm(async () => false);
     // refused outright, and a question the suite answers no to
     await throws(() => runCommand({ command: 'git push --force', background: true }), 'never_run');
     await throws(() => runCommand({ command: 'setsid node -e "setTimeout(()=>{},9999)"', background: true }));

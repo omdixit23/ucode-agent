@@ -723,7 +723,7 @@ export default async function ({ test, section, ok, eq }) {
       const r = await runUcode({ ...p, url: ai.url, prompt: 'use a helper on a.txt', env: { UCODE_CONTEXT: '200000' }, timeout: 60000 });
       eq(r.code, 0, r.stderr);
       const result = ai.requests.at(-1).messages.filter((m) => m.role === 'tool').at(-1).content;
-      ok(/Stopped: it kept repeating a step that fails/.test(result), result);
+      ok(/Stopped: it kept repeating a step/.test(result), result);
       ok(/Files changed: none/.test(result), `a refused edit is not a changed file: ${result}`);
       ok(ai.requests.filter(isWorker).length < 10, 'it did not run to its step limit');
     } finally { await ai.close(); await p.remove(); }

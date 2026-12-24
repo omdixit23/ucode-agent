@@ -33,7 +33,6 @@ import { VERSION } from './version.js';
 import { bare } from '../ui/theme.js';
 import { pathsOf } from './agent-shared.js';
 import { FILE_WRITES, describe, setConfirm, setRoot } from '../tools/index.js';
-import { gateProjectCode } from '../tools/risk.js';
 import { stopServers } from '../tools/shell.js';
 import { closeBrowser } from '../tools/browser.js';
 
@@ -301,8 +300,7 @@ export async function runAcp({ input = process.stdin, output = process.stdout, s
     setConfirm((request) => { const n = asking.then(() => s.ui.confirm(request)); asking = n.catch(() => {}); return n; });
     await s.agent.loadSettings();
     // The question about a folder's own code is switched on per folder (Agent.trustProject), process-wide: put back this session's, whatever opened since.
-    const a = s.agent;
-    gateProjectCode(a.codeAsk ? (cwd) => a.codeAllowed === undefined && !a.isOwnApp(cwd ?? a.cwd) : null);
+    s.agent.holdCode();
   }
 
   const methods = {

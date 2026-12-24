@@ -227,7 +227,7 @@ export function failedNames(runner, output) {
   else if (runner === 'cargo') take(/^test\s+(\S+)\s+\.\.\.\s+FAILED/gm);
   else if (runner === 'jest' || runner === 'mocha') { take(/^\s*●\s+(?!Console\b|Test suite failed)(.+)$/gm); take(/^\s*\d+\)\s+(.+)$/gm); }
   else if (runner === 'vitest') take(/^\s*(?:FAIL|✗|×|✕)\s+(.+?)(?:\s+\d+ms)?$/gm);
-  else if (runner === 'node') take(/^\s*✖\s+(.+?)(?:\s+\(\d[\d.]*ms\))?$/gm);
+  else if (runner === 'node' || runner === 'npm') { take(/^\s*[✖✗×]\s+(.+?)(?:\s+\(\d[\d.]*ms\))?$/gm); take(/^\s*not ok \d+ - (.+)$/gm); } // Node 22 prints the second form
   else take(/^\s*(?:FAILED|FAIL|Failed)[:\s]+(.+)$/gm);
   return [...names];
 }
@@ -263,7 +263,7 @@ export function summariseFailures(runner, output, limit = 40) {
   const lines = String(output ?? '').split('\n');
   const interesting = lines.filter((l) =>
     !/node:internal|node_modules/.test(l) && (
-    /^\s*(?:✗|×|✕|✖|FAIL|●|E\s|_{3,}|AssertionError|Expected|Received|at\s)/.test(l) ||
+    /^\s*(?:✗|×|✕|✖|not ok|error:|FAIL|●|E\s|_{3,}|AssertionError|Expected|Received|at\s)/.test(l) ||
     /\b\d+ failed\b/i.test(l) || /^FAILED /.test(l))
   );
   const kept = (interesting.length ? interesting : lines.filter((l) => l.trim())).slice(0, limit);

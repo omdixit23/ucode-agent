@@ -7,6 +7,15 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+/** Edge and Chrome close at once when Windows says the home folder is an empty temp one: browser tests start them with the real one. */
+const real = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+export async function withRealHome(fn) {
+  const was = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  const put = (vars) => { for (const [k, v] of Object.entries(vars)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } };
+  put(real);
+  try { return await fn(); } finally { put(was); }
+}
+
 const home = mkdtempSync(path.join(os.tmpdir(), 'ucode-home-'));
 process.env.HOME = home;
 process.env.USERPROFILE = home;

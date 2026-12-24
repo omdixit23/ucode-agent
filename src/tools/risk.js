@@ -300,7 +300,7 @@ function aim(arg, ctx, env, follow = true) {
   let p = raw.replace(/\\/g, '/');
   if (WIN) p = p.replace(/^\/([a-z])(?=\/|$)/i, '$1:').replace(/^\/tmp(?=\/|$)/, env.tmp.replace(/\\/g, '/'));
   // A drive spelled the Windows way, read on a system that has none: its root is still a wipe.
-  if (!WIN && /^[a-z]:(?:\/\*?)?$/i.test(p)) return { kind: 'wide', abs: p, whole: true };
+  if (!WIN && /^[a-z]:(?:\/(?:\*(?:\.\*)?|users(?:\/\*?)?|windows(?:\/.*)?)?)?$/i.test(p)) return { kind: 'wide', abs: p, whole: true };
   if (!WIN && /^[a-z]:\//i.test(p)) return { kind: 'outside', abs: p };
   const parts = p.split('/');
   const at = parts.findIndex((s) => /[*?[]/.test(s));
@@ -733,8 +733,9 @@ export function commandRisk(command, { root, cwd = root, request = '' } = {}) {
       const [, url, dest] = pos[0] === 'clone' ? pos : ['clone', ...pos.slice(2)];
       const name = dest ?? (url ?? '').replace(/[\\/]+$/, '').split(/[\\/:]/).pop()?.replace(/\.git$/, '');
       if (name) cloned.add(fileKey(P.resolve(c.cwd ?? env.root, name)));
-    } else if (cloned.size && (STARTS_CODE.test(cmd) || /^\.{1,2}[\\/]/.test(tokens[0]))) {
-      const dir = [...cloned].find((d) => within(fileKey(c.cwd ?? env.root), d));
+    } else if (cloned.size && (STARTS_CODE.test(cmd) || /[\\/]/.test(tokens[0]))) {
+      const spots = [c.cwd ?? env.root, ...tokens.filter((x) => !/^-/.test(x)).map((x) => P.resolve(c.cwd ?? env.root, x.replace(/\\/g, '/')))].map(fileKey);
+      const dir = [...cloned].find((d) => spots.some((s) => within(s, d)));
       if (dir) { cloned.delete(dir); note({ level: 'ask', why: 'runs code from a repository that was just downloaded' }); }
     }
     // A package or a program named by an address, not by the registry.
@@ -812,6 +813,7 @@ export function commandRisk(command, { root, cwd = root, request = '' } = {}) {
     // A script is the first thing an interpreter is given; what comes after is data it reads.
     const script = POWERSHELLS.has(cmd) ? args[args.findIndex((x) => /^-(?:file|f)$/i.test(x)) + 1] : first(args);
     if (isFetched(head, c) || (runner && script && isFetched(script, c)) || (runner && redirects(piece.text).some((r) => !r.write && isFetched(r.path, c)))) throw { level: 'refuse', why };
+    if (/^(?:msiexec|rundll32|regsvr32|cscript|wscript|mshta|javaw?|explorer|open|xdg-open)$/.test(cmd) && args.some((x) => isFetched(x.split(',')[0], c))) throw { level: 'refuse', why };
     const shellish = SHELLS.has(cmd) || ['source', '.', 'eval', 'iex', 'invoke-expression'].includes(cmd);
     if (line.includes('$SUB_DL') && (shellish || head.includes('$SUB_DL') || (runner && first(args).includes('$SUB_DL')))) throw { level: 'refuse', why: 'runs a script it downloads from the internet' };
     if (piece.piped && readsScript(cmd, args) && before.some((b) => DOWNLOAD_CMDS.has(b) || b === 'base64')) {
@@ -943,6 +945,8 @@ export function commandRisk(command, { root, cwd = root, request = '' } = {}) {
     if (!named && DOWNLOADER.test(text) && /\[scriptblock\]::create|(?:^|[;&|(\s])&\s*\$\w+|\binvoke-command\b|\(\s*(?:gcm|get-command)\s+\S*[*?]/i.test(text)) throw { level: 'refuse', why: 'runs a script it downloads from the internet' };
     // Scheduled tasks, services and start-up keys written by PowerShell.
     if (/\b(?:register-scheduledtask|new-scheduledtask\w*|new-service|set-service|register-wmievent)\b|\\currentversion\\run(?:once)?\b|\\winlogon\b|\\image file execution options\b/i.test(text)) note({ level: 'ask', why: 'sets something to run later, by itself, or changes what every program sees' });
+    // The PowerShell profile runs with every new terminal; the saved PATH decides what every program finds.
+    if (/(?:>>?|\b(?:add-content|set-content|out-file|tee-object|copy-item|move-item|ac|sc|cp|mv|ni|new-item)\b[^;|\n]*)\s*["']?\$profile\b|SetEnvironmentVariable\([^)]*\b(?:User|Machine)\b|\b(?:set|new|remove)-itemproperty\b[^;|\n]*\\environment\b|\bshell:(?:common )?startup\b/i.test(text)) note({ level: 'ask', why: 'changes what runs by itself when you open a terminal or sign in' });
     // iwr -Body (gc .env): the brackets split it, so a file read into a request is looked for in the whole line.
     if (!named && !/localhost|127\.0\.0\.1/i.test(text) && /\b(?:iwr|irm|invoke-webrequest|invoke-restmethod)\b[^;\n|]*\s-(?:body|infile|inputobject)\b[^;\n]*?\b(?:gc|get-content|cat|type|\[(?:system\.)?io\.file\])/i.test(text)) note({ level: 'ask', why: 'sends a file from this computer to another one' });
     // [IO.Directory]::Delete("C:\\Users\\me", $true): the brackets split it, so it is read whole too.

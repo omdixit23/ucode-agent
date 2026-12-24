@@ -89,7 +89,12 @@ function writtenCall(text, offered) {
 }
 
 /** Does a reply look like a written-out call, even one that cannot be run? */
-const looksWritten = (text) => /"(?:name|tool)"[\s\S]*"(?:arguments|args|parameters)"/i.test(writtenBody(text) ?? '');
+const looksWritten = (text) => {
+  const body = writtenBody(text) ?? '';
+  // Whole JSON whose name is no tool's ("my-app") is an answer somebody asked for.
+  try { const o = JSON.parse(body); if (!/_/.test((o.function ?? o).name ?? (o.function ?? o).tool ?? '_')) return false; } catch { /* cut off, or not JSON */ }
+  return /"(?:name|tool)"[\s\S]*"(?:arguments|args|parameters)"/i.test(body);
+};
 
 export class Agent {
   constructor({ cwd, debug = false, ui = null }) {
@@ -338,8 +343,8 @@ export class Agent {
     ];
     const settle = () => {
       // With no add-ons the folder question waits until some of its code would really run.
-      this.codeAsk = (needsCode || this.arrived) && this.codeAllowed === undefined;
-      gateProjectCode(this.codeAsk ? (cwd) => this.codeAllowed === undefined && !this.isOwnApp(cwd ?? this.cwd) : null);
+      this.codeAsk = needsCode || Boolean(this.arrived);
+      this.holdCode();
     };
     if (!asks.length) { settle(); return; }
     let yes = await isTrusted(this.cwd, 'project', wanted);
@@ -397,12 +402,17 @@ export class Agent {
   codeArrived() {
     if (this.ui.headless || this.codeAllowed !== undefined) return;
     this.arrived = this.codeAsk = true;
-    gateProjectCode((cwd) => this.codeAllowed === undefined && !this.isOwnApp(cwd ?? this.cwd));
+    this.holdCode();
+  }
+
+  /** Commands that start the folder's own code wait for its yes, and after a no they stay held. */
+  holdCode() {
+    gateProjectCode(this.codeAsk && this.codeAllowed !== true ? (cwd) => !this.isOwnApp(cwd ?? this.cwd) : null);
   }
 
   async rememberCode(yes) {
     this.codeAllowed = yes;
-    gateProjectCode(null);
+    this.holdCode();
     await trust(this.cwd, 'code', yes ? 'yes' : 'no').catch(() => {});
     if (!yes) this.ui.note('this folder\'s own code is not run, so its tests are not checked here.');
   }
@@ -799,7 +809,7 @@ ${a.prompt}` : '';
       // ignored files too; a file rewritten with the same words does not.
       const changed = changes.length;
       if (changed && !this.ui.noKeyboard) this.ui.note(`${changed} file${changed === 1 ? '' : 's'} changed · /diff shows what changed`);
-      if (this.stuckStop) this.ui.note('ucode kept repeating one step that fails, so it stopped. What it did so far is kept: say what to try differently, or /undo.');
+      if (this.stuckStop) this.ui.note('ucode kept repeating one step, so it stopped. What it did so far is kept: say what to try differently, or /undo.');
       this.ui.setFacts?.({ left: customProvider() ? null : quota.left });
       const ok = finished && !this.endedSilently;
       this.busy = false;

@@ -91,6 +91,11 @@ export default async function ({ test, section, ok, eq, tmp }) {
     const verdicts = [];
     for (let i = 0; i < 6; i++) verdicts.push(w.observe(eventFor(call, { out: { content: 'a.js\n' } }))?.action ?? null);
     eq(verdicts, [null, null, null, null, 'nudge', 'switch'], 'five of the same is a note, the sixth stops it');
+    const work = new StuckWatch(); // an edit, then the same passing check, seven times over: ordinary work
+    for (let n = 0; n < 7; n++) {
+      eq(work.observe(eventFor({ name: 'write_file', args: { path: `m${n}.js`, content: String(n) } }, { out: { content: `wrote m${n}.js` } })), null);
+      eq(work.observe(eventFor({ name: 'run_command', args: { command: 'npm test' } }, { out: { content: 'ok', exitCode: 0 } })), null, `check ${n}`);
+    }
     const poll = new StuckWatch();
     for (let i = 0; i < 12; i++) eq(poll.observe(eventFor({ name: 'run_command', args: { command: 'tail log' } }, { out: { content: `line ${i}` } })), null, 'polling something that changes is fine');
   });

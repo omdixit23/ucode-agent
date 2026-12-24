@@ -243,6 +243,7 @@ export function describeUndo(out, { redo = false } = {}) {
   if (out.removed.length) done.push(`${out.removed.length} removed`);
   if (out.merged.length) done.push(`${out.merged.length} mixed with your own edits`);
   lines.push(done.join(', ') || (out.failed.length || out.unsure?.length ? 'nothing could be put back' : 'nothing to change'));
+  if (out.removed.length && !redo) lines.push(`removed: ${list(out.removed)} (/redo brings them back)`);
   if (out.merged.length) lines.push(`mixed with your own edits: ${list(out.merged)}`);
   if (out.kept.length) lines.push(`left as they are, because you changed them after ucode did: ${list(out.kept)}`);
   if (out.unsure?.length) lines.push(`ucode holds no copy of how these were (too large, or another program had them open), so they are left as they are: ${list(out.unsure)}`);

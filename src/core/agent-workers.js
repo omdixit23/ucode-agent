@@ -242,7 +242,7 @@ ${agent.prompt}` : '') },
         });
         if (verdict?.action === 'switch') {
           this.ui.toolFailed(`${name} kept repeating one step, so it was stopped`);
-          return { name, summary: 'Stopped: it kept repeating a step that fails. Do this part directly.', touched: [...touched] };
+          return { name, summary: 'Stopped: it kept repeating a step. Do this part directly.', touched: [...touched] };
         }
       }
     }

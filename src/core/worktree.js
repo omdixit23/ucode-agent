@@ -234,7 +234,8 @@ async function listProject(cwd) {
   const ignored = await git(['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory'], { cwd });
   const deps = []; const envs = [];
   for (const f of names(ignored)) {
-    if (f.endsWith('/')) { if (DEPS.has(path.posix.basename(f.slice(0, -1)))) deps.push(f.slice(0, -1)); continue; }
+    if (DEPS.has(path.posix.basename(f))) { deps.push(f.replace(/\/$/, '')); continue; } // a link to a folder has no slash
+    if (f.endsWith('/')) continue;
     if (!ENV_FILE.test(path.posix.basename(f))) continue;
     const st = await fs.lstat(path.join(cwd, f)).catch(() => null);
     if (st?.isFile() && st.size <= 65536) envs.push(f);

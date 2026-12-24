@@ -115,6 +115,7 @@ export function eventFor(call, { out, err, rereads = [] } = {}) {
   // A call that worked and said the same as before has changed nothing: polling something
   // that really changes gives different text each time, so it never matches itself.
   if (out) event.same = `${event.sig}:${hash(out.content)}`;
+  event.wrote = /^(?:write_file|edit_file|edit_files|batch_write|rename_symbol|create_app)$/.test(call?.name);
   return event;
 }
 
@@ -261,6 +262,8 @@ export class StuckWatch {
 
   observe(event) {
     this.seq++;
+    // The same check after each edit is ordinary work, not going round in circles.
+    if (event.wrote) for (const e of this.events) delete e.same;
     this.events.push({ ...event, seq: this.seq });
     if (this.events.length > this.window * 2) this.events.splice(0, this.events.length - this.window);
 

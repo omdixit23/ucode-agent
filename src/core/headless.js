@@ -199,7 +199,7 @@ export async function runHeadless({
   const problems = agent.checksFailed?.problems;
   const why = error ? (error.failed ?? error.message ?? String(error))
     : problems ? 'the checks still fail' : agent.endedSilently ? 'the model stopped without answering'
-      : agent.stuckStop ? 'the model kept repeating a step that fails, so ucode stopped'
+      : agent.stuckStop ? 'the model kept repeating a step, so ucode stopped'
         : agent.failedWrites?.size ? `a change to ${[...agent.failedWrites].slice(0, 3).join(', ')} was not allowed` : null;
   const files = [...(agent.touched ?? [])];
   const usage = { in: agent.stats?.tokensIn ?? 0, out: agent.stats?.tokensOut ?? 0 };
